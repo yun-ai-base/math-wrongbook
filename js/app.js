@@ -692,7 +692,7 @@ const App = {
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
     for (const r of st.results) {
-      const sid = r._studentId || this.matchStudent(r.studentName)?.id || (st.students.length === 1 ? st.students[0].id : '');
+      const sid = this._resolvedSid(r);
       const stu = st.students.find(s => s.id === sid);
       const qs = (r.questions || []).filter(q => q.wrong !== false);
       if (!stu || !qs.length) { skipped += qs.length; continue; }
@@ -713,7 +713,17 @@ const App = {
         saved++;
       }
     }
-    if (!batch.length) { U.toast('没选出学生，或者没有要入库的题', 'err'); return; }
+    if (!batch.length) {
+      const noQ = st.results.every(r => !(r.questions || []).filter(q => q.wrong !== false).length);
+      const noStu = st.results.some(r => !this._resolvedSid(r));
+      U.toast(
+        noQ ? '这张卷子还没有可入库的题，先点「整卷录进来」或「手动加一道」'
+          : noStu ? '请先给这张卷子选一个学生'
+          : '没有可入库的题',
+        'err'
+      );
+      return;
+    }
     await DB.bulk('questions', batch);
     await this.reload();
     st.results = []; st.shots = [];
