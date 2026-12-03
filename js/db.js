@@ -1,10 +1,18 @@
 /**
  * IndexedDB 极简封装（零依赖）
- * 库里三张表：students 学生 / questions 错题 / meta 配置与备份记录
+ *
+ * 表：
+ *   students 学生
+ *   questions 错题（只存单题裁图和 paperId，不存整卷图）
+ *   papers   整卷原图（一张卷只存一份，同卷的多道题共用）
+ *   meta      配置与备份记录（暂未使用）
+ *
+ * v1 → v2：整卷图从「每题存一份」拆到 papers 表。老数据里的 fullImage 仍然能读，
+ * 只是不再往新记录里写，避免一张卷 15 道题把整卷图重复存 15 份。
  */
 const DB = (() => {
   const NAME = 'math-wrongbook';
-  const VERSION = 1;
+  const VERSION = 2;
   let _db = null;
 
   function open() {
@@ -24,6 +32,14 @@ const DB = (() => {
           q.createIndex('kpId', 'kpId');
           q.createIndex('status', 'status');
           q.createIndex('date', 'date');
+          q.createIndex('paperId', 'paperId');
+        } else {
+          // 老库升级：补上 paperId 索引
+          const q = e.target.transaction.objectStore('questions');
+          if (!q.indexNames.contains('paperId')) q.createIndex('paperId', 'paperId');
+        }
+        if (!db.objectStoreNames.contains('papers')) {
+          db.createObjectStore('papers', { keyPath: 'id' });
         }
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
@@ -101,7 +117,28 @@ const DB = (() => {
     }));
   }
 
-  return { open, all, get, put, del, clear, bulk };
+  /** 批量删除：一个事务搞定，比逐条 del 快一个数量级 */
+  function bulkDel(store, ids) {
+    if (!ids || !ids.length) return Promise.resolve(0);
+    return open().then(db => new Promise((res, rej) => {
+      const t = db.transaction(store, 'readwrite');
+      const s = t.objectStore(store);
+      ids.forEach(id => s.delete(id));
+      t.oncomplete = () => res(ids.length);
+      t.onerror = () => rej(t.error);
+    }));
+  }
+
+  /** 清掉没有任何错题引用的整卷图（删题、删学生、清空之后调用） */
+  async function gcPapers() {
+    const [papers, qs] = await Promise.all([all('papers'), all('questions')]);
+    const used = new Set(qs.map(q => q.paperId).filter(Boolean));
+    const dead = papers.filter(p => !used.has(p.id)).map(p => p.id);
+    if (dead.length) await bulkDel('papers', dead);
+    return dead.length;
+  }
+
+  return { open, all, get, put, del, clear, bulk, bulkDel, gcPapers };
 })();
 
 /** 通用工具 */
