@@ -1,0 +1,230 @@
+/**
+ * AI 层
+ * 支持 OpenAI 兼容协议的视觉模型与文本模型（通义千问 / 智谱 GLM / 豆包 / 任意自建）
+ * 未填 API Key 时全部走 mock，保证界面可以先跑通
+ */
+const AI = (() => {
+  const CFG_KEY = 'ai_config';
+
+  const DEFAULTS = {
+    provider: 'qwen',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-vl-max-latest',
+    textModel: 'qwen-plus',
+    apiKey: ''
+  };
+
+  const PRESETS = {
+    qwen: {
+      name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      model: 'qwen-vl-max-latest', textModel: 'qwen-plus',
+      hint: '阿里云百炼申请。视觉 qwen-vl-max 单张约 3 分钱，文本 qwen-plus 出变式题每道不到 1 分'
+    },
+    zhipu: {
+      name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      model: 'glm-4v-plus', textModel: 'glm-4-flash',
+      hint: 'bigmodel.cn 申请，glm-4-flash 有免费额度，写周报基本不花钱'
+    },
+    doubao: {
+      name: '豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      model: 'doubao-vision-pro-32k', textModel: 'doubao-pro-32k',
+      hint: '火山引擎申请，模型名要填你的接入点 ID'
+    }
+  };
+
+  function cfg() {
+    try {
+      return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(CFG_KEY) || '{}'));
+    } catch (e) { return Object.assign({}, DEFAULTS); }
+  }
+  function save(partial) {
+    const next = Object.assign(cfg(), partial);
+    localStorage.setItem(CFG_KEY, JSON.stringify(next));
+    return next;
+  }
+  function ready() { return !!cfg().apiKey; }
+
+  const REASONS = ['概念不清', '计算错误', '审题失误', '步骤遗漏', '无思路'];
+
+  /* ---------------- 通用请求 ---------------- */
+  async function chat(messages, { json = false, temperature = 0.3, model } = {}) {
+    const c = cfg();
+    const body = {
+      model: model || c.textModel || c.model,
+      messages,
+      temperature
+    };
+    if (json) body.response_format = { type: 'json_object' };
+    const res = await fetch(c.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + c.apiKey },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`模型返回 ${res.status}：${errText.slice(0, 160)}`);
+    }
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content;
+    return Array.isArray(content) ? content.map(x => x.text || '').join('') : (content || '');
+  }
+
+  function parseJSON(text) {
+    if (!text) return null;
+    let t = String(text).trim();
+    t = t.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const start = t.indexOf('{');
+    const end = t.lastIndexOf('}');
+    if (start >= 0 && end > start) t = t.slice(start, end + 1);
+    try { return JSON.parse(t); } catch (e) { return null; }
+  }
+
+  /* ---------------- 卷面识别 ---------------- */
+  function buildPrompt(grade, students) {
+    const kps = (typeof kpByGrade === 'function' ? kpByGrade(grade) : []).map(k => `${k.chapter}/${k.name}`);
+    return [
+      '你是一位中学数学老师的助教。这是一张学生作业或试卷的照片，请完成四件事：',
+      '1. 找到卷头的学生姓名（手写或打印），从老师给出的学生名单中匹配最接近的一个；匹配不到就返回识别到的原文。',
+      '2. 切分出每一道小题，逐题判断是否被批改标记为错误（红叉、红圈、扣分、划掉的答案、未作答）。',
+      '3. 给出每道小题在图片中的大致位置，用归一化坐标 [x, y, w, h]，取值 0 到 1，以图片左上角为原点。这个坐标用于后续裁图，请尽量贴合题目区域（含题号与选项，不含相邻题目）。',
+      '4. 对判为错误的题，从候选考点里挑一个最贴切的，并给出错因分类。',
+      '',
+      '学生名单：' + (students || []).join('、'),
+      '',
+      '候选考点（只能从这里选，必须原样返回考点名）：',
+      kps.join('；'),
+      '',
+      '错因只能是这五类之一：' + REASONS.join('、'),
+      '',
+      '只输出 JSON，不要任何解释和 markdown 代码块，格式：',
+      '{"studentName":"","questions":[{"no":"题号","wrong":true,"kp":"考点名","stem":"题干摘要不超过40字，公式用文字描述","reason":"错因","bbox":[0.05,0.12,0.9,0.15]}]}'
+    ].join('\n');
+  }
+
+  async function callVision(imageDataUrl, grade, studentNames) {
+    const c = cfg();
+    const text = await chat([{
+      role: 'user',
+      content: [
+        { type: 'image_url', image_url: { url: imageDataUrl } },
+        { type: 'text', text: buildPrompt(grade, studentNames) }
+      ]
+    }], { temperature: 0.1, model: c.model });
+    const parsed = parseJSON(text);
+    if (!parsed) throw new Error('模型返回无法解析为 JSON，换张更清晰的图试试');
+    return parsed;
+  }
+
+  function mock(grade, studentNames = []) {
+    const pool = (typeof kpByGrade === 'function' ? kpByGrade(grade) : []).slice(0, 60);
+    const pick = () => pool[Math.floor(Math.random() * pool.length)];
+    const n = 2 + Math.floor(Math.random() * 2);
+    const qs = [];
+    for (let i = 0; i < n; i++) {
+      const kp = pick();
+      const top = 0.12 + i * 0.16;
+      qs.push({
+        no: String(5 + i * 2),
+        wrong: true,
+        kp: kp ? kp.name : '分式方程及其解法',
+        stem: kp ? `这道${kp.name}的题，最后一步算错` : '解方程过程中分母处理有误',
+        reason: REASONS[i % REASONS.length],
+        bbox: [0.06, top, 0.88, 0.13]
+      });
+    }
+    const name = studentNames.length ? studentNames[Math.floor(Math.random() * studentNames.length)] : '';
+    return { studentName: name, questions: qs, _mock: true };
+  }
+
+  async function recognize(imageDataUrl, { grade = '八上', studentNames = [] } = {}) {
+    if (!ready()) {
+      await new Promise(r => setTimeout(r, 600));
+      return mock(grade, studentNames);
+    }
+    return callVision(imageDataUrl, grade, studentNames);
+  }
+
+  /* ---------------- 变式题 ---------------- */
+  async function generateVariants(q, count = 3) {
+    if (!ready()) {
+      await new Promise(r => setTimeout(r, 500));
+      return Array.from({ length: count }, (_, i) => ({
+        stem: `【示例】${q.kpName} 变式题 ${i + 1}：改变已知条件后求同一个量`,
+        answer: '示例答案',
+        _mock: true
+      }));
+    }
+    const prompt = [
+      '你是一位中学数学老师，正在给出错的学生准备变式训练题。',
+      `考点：${q.kpName}（${q.chapter || ''}）`,
+      `学生原题摘要：${q.stem || '（无文字摘要，请按考点出题）'}`,
+      `错因：${q.reason || '未记录'}`,
+      '',
+      `请出 ${count} 道同考点、同难度的变式题。要求：`,
+      '- 考查同一个知识点和同一个解题方法，只改数字、条件或提问角度',
+      '- 不超纲，不使用该年级没学过的工具',
+      '- 每道题给出简短的解题思路（不超过 60 字），不要完整推导',
+      '',
+      '只输出 JSON：{"items":[{"stem":"题干","answer":"思路提示"}]}'
+    ].join('\n');
+    const text = await chat([{ role: 'user', content: prompt }], { json: true, temperature: 0.7 });
+    const parsed = parseJSON(text);
+    const items = parsed?.items || [];
+    if (!items.length) throw new Error('模型没给出题目，重试一次');
+    return items.slice(0, count);
+  }
+
+  /* ---------------- 家长周报 ---------------- */
+  async function generateReport(payload) {
+    const { student, period, added, mastered, pending, weakPoints, reasons } = payload;
+    if (!ready()) {
+      await new Promise(r => setTimeout(r, 400));
+      return templateReport(payload);
+    }
+    const prompt = [
+      '你是一位中学数学老师，要给家长写一段学情反馈。语气要像一个认真负责但不夸张的老师，说事实、给方法。',
+      '',
+      `学生：${student.name}（${student.grade}）`,
+      `周期：${period}`,
+      `本期新增错题 ${added} 道，已攻克 ${mastered} 道，待攻克 ${pending} 道`,
+      `薄弱考点：${weakPoints.map(w => `${w.name}（${w.count}题）`).join('、') || '暂无明显集中'}`,
+      `主要错因：${reasons.map(r => `${r.name}(${r.count})`).join('、') || '暂未分类'}`,
+      '',
+      '请输出 JSON：',
+      '{"summary":"一句话总结这周的状态，不超过 30 字",',
+      '"progress":"具体进步点，1-2 句，必须引用上面的数据，不要说空话",',
+      '"focus":"下周重点攻什么，1-2 句，要具体到知识点",',
+      '"advice":"给家长的一条可执行建议，一句话，说怎么做而不是要孩子努力"}',
+      '',
+      '不要用"加油""继续努力"这类空话。不要提排名和分数。'
+    ].join('\n');
+    const text = await chat([{ role: 'user', content: prompt }], { json: true, temperature: 0.6 });
+    const parsed = parseJSON(text);
+    if (!parsed) throw new Error('周报生成失败，重试一次');
+    return parsed;
+  }
+
+  function templateReport({ student, added, mastered, pending, weakPoints }) {
+    const top = weakPoints[0];
+    const repeated = top && top.count >= 2;
+    return {
+      summary: added
+        ? `本周新增 ${added} 道，攻克 ${mastered} 道${repeated ? '，' + top.name + '反复出错' : '，错点比较分散'}`
+        : '这周没有新增错题，之前的问题还在按计划复习',
+      progress: added
+        ? `这周一共录了 ${added} 道错题，其中 ${mastered} 道已经重做通过。${repeated ? `${top.name}出现 ${top.count} 次，是这个阶段最集中的卡点。` : '错点还不集中，说明基础题的正确率在往上走。'}`
+        : '这周没有新的错题进系统，说明作业和测验的正确率保持住了。',
+      focus: top
+        ? (repeated
+          ? `下周重点攻 ${top.name}，已经累计 ${top.count} 道，先把这一类彻底做顺。`
+          : `下周盯着 ${top.name} 再过一遍，目前只有 ${top.count} 道，趁还没形成习惯赶紧补。`)
+        : '继续按复习计划推进，保持节奏。',
+      advice: top
+        ? `让他把 ${top.name} 的错题重做一遍，先别给提示，看他卡在哪一步，那个地方才是真问题。`
+        : '每周固定抽 20 分钟，让他把这周的错题口头讲一遍，讲不顺的地方就是要补的地方。',
+      _template: true
+    };
+  }
+
+  return { cfg, save, ready, recognize, generateVariants, generateReport, PRESETS, REASONS, chat, parseJSON };
+})();

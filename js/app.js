@@ -1,0 +1,1432 @@
+/**
+ * 错题系统 · 数学版 v0.2
+ * 纯前端 + IndexedDB，数据全部留在本机
+ */
+const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
+
+const App = {
+  state: {
+    view: 'home',
+    students: [],
+    questions: [],
+    shots: [],
+    results: [],
+    parsing: false,
+    bankFilter: { studentId: '', status: '', kpId: '' },
+    paperSel: new Set(),
+    paperStudentId: '',
+    reviewQueue: null,
+    reviewIdx: 0,
+    reviewDone: 0,
+    report: { studentId: '', days: 7, data: null, loading: false },
+    variantLoading: false
+  },
+
+  /* ---------- 启动 ---------- */
+  async init() {
+    await DB.open();
+    await this.reload();
+    const hv = location.hash.replace('#', '');
+    if (hv) this.state.view = hv;
+    this.render();
+    window.addEventListener('hashchange', () => {
+      const v = location.hash.replace('#', '') || 'home';
+      if (v !== this.state.view) { this.state.view = v; this.render(); }
+    });
+  },
+
+  async reload() {
+    this.state.students = (await DB.all('students')).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    const qs = await DB.all('questions');
+    qs.forEach(q => {
+      if (!q.reviewLog) q.reviewLog = [];
+      if (typeof q.stage !== 'number') q.stage = 0;
+      if (!q.nextReview) {
+        const base = new Date((q.date || U.today()) + 'T00:00:00');
+        base.setDate(base.getDate() + 1);
+        q.nextReview = base.toISOString().slice(0, 10);
+      }
+    });
+    this.state.questions = qs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  },
+
+  go(view) {
+    this.state.view = view;
+    location.hash = view;
+    window.scrollTo(0, 0);
+    this.render();
+  },
+
+  render() {
+    const v = this.state.view;
+    const body = ({
+      home: () => this.viewHome(),
+      capture: () => this.viewCapture(),
+      students: () => this.viewStudents(),
+      bank: () => this.viewBank(),
+      paper: () => this.viewPaper(),
+      stats: () => this.viewStats(),
+      settings: () => this.viewSettings(),
+      review: () => this.viewReview(),
+      report: () => this.viewReport()
+    }[v] || (() => this.viewHome()))();
+
+    const titles = {
+      home: ['错题本', '数学 · 数据本地存储'],
+      capture: ['拍卷录题', '拍一整卷，AI 拆题'],
+      students: ['学生', this.state.students.length + ' 人'],
+      bank: ['错题库', this.state.questions.length + ' 道'],
+      paper: ['组卷打印', '选题 → A4 留白'],
+      stats: ['学情', '谁卡在哪个考点'],
+      settings: ['设置', 'AI 与数据'],
+      review: ['今日复习', '按遗忘曲线排的'],
+      report: ['家长周报', '生成 → 转发微信']
+    };
+    const [t, s] = titles[v] || titles.home;
+    const backView = { review: 'home', report: 'stats' }[v];
+
+    document.getElementById('root').innerHTML = `
+      <div class="app">
+        <div class="topbar">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0">
+            ${backView ? `<button class="backbtn" onclick="App.go('${backView}')">‹</button>` : ''}
+            <div style="min-width:0">
+              <h1>${U.esc(t)}</h1>
+              <div class="sub">${U.esc(s)}</div>
+            </div>
+          </div>
+          <div class="acts">
+            ${['capture', 'review', 'report'].includes(v) ? '' : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>'}
+          </div>
+        </div>
+        <div class="wrap">${body}</div>
+        ${this.tabbar()}
+      </div>`;
+  },
+
+  tabbar() {
+    const items = [
+      ['home', '首页', '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>'],
+      ['capture', '录题', '<rect x="3" y="6" width="18" height="14" rx="2"/><circle cx="12" cy="13" r="3.5"/><path d="M8 6l1.5-2h5L16 6"/>'],
+      ['students', '学生', '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 4.5a3 3 0 0 1 0 6"/>'],
+      ['bank', '错题', '<path d="M4 5h11l5 5v9H4z"/><path d="M8 12h8M8 16h5"/>'],
+      ['paper', '组卷', '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>'],
+      ['settings', '设置', '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>']
+    ];
+    return `<nav class="tabbar">${items.map(([k, label, path]) => `
+      <button class="${this.state.view === k ? 'on' : ''}" onclick="App.go('${k}')">
+        <span class="ic"><svg viewBox="0 0 24 24">${path}</svg></span>${label}
+      </button>`).join('')}</nav>`;
+  },
+
+  /* ---------- 首页 ---------- */
+  dueList() {
+    const today = U.today();
+    return this.state.questions.filter(q => q.status !== 'mastered' && (q.nextReview || '') <= today);
+  },
+
+  viewHome() {
+    const qs = this.state.questions;
+    const month = U.today().slice(0, 7);
+    const thisMonth = qs.filter(q => (q.date || '').startsWith(month));
+    const mastered = qs.filter(q => q.status === 'mastered');
+    const due = this.dueList();
+
+    if (!this.state.students.length) {
+      return `
+      <div class="empty">
+        <div class="big">◔</div>
+        <p>先建一个学生，然后就能拍卷录题了</p>
+        <button class="btn primary lg" onclick="App.openStudentForm()">添加第一个学生</button>
+      </div>`;
+    }
+
+    const recent = qs.slice(0, 4);
+    return `
+      ${due.length ? `
+      <div class="duecard" onclick="App.startReview()">
+        <div>
+          <div class="due-num">${due.length}</div>
+          <div class="due-t">道错题今天该复习了</div>
+        </div>
+        <div class="due-go">开始 ›</div>
+      </div>` : ''}
+
+      <div class="grid3" style="margin-bottom:12px">
+        <div class="metric"><b>${qs.filter(q => q.status !== 'mastered').length}</b><span>待攻克</span></div>
+        <div class="metric"><b>${thisMonth.length}</b><span>本月新增</span></div>
+        <div class="metric"><b>${mastered.length}</b><span>已掌握</span></div>
+      </div>
+
+      <button class="btn primary lg block" style="margin-bottom:10px" onclick="App.go('capture')">拍一整卷，开始识别</button>
+      <div class="grid2" style="margin-bottom:10px">
+        <button class="btn block" onclick="App.go('stats')">学情看板</button>
+        <button class="btn block" onclick="App.go('report')">家长周报</button>
+      </div>
+
+      <div class="section-t">最近录的错题</div>
+      <div class="card">
+        ${recent.length ? recent.map(q => this.wqItem(q)).join('') : '<p style="color:var(--sub);font-size:13px;margin:0">还没有错题，去拍一张卷子</p>'}
+      </div>`;
+  },
+
+  /* ---------- 录题 ---------- */
+  viewCapture() {
+    const s = this.state;
+    if (s.parsing) {
+      return `<div class="loading"><div class="spin"></div><div>AI 正在拆卷…<br><span style="font-size:12px">认卷头 · 切题目 · 判对错 · 对考点 · 定位坐标</span></div></div>`;
+    }
+    if (s.results.length) return this.viewConfirm();
+
+    return `
+      <div class="dropzone" onclick="App.pickImages()">
+        <div style="font-size:30px;opacity:.4;margin-bottom:8px">＋</div>
+        <div style="font-size:15px;color:var(--text);font-weight:500">拍照或选图</div>
+        <div style="font-size:12px;margin-top:4px">一页一张，平铺别压阴影，能连选多张</div>
+      </div>
+      <input type="file" id="fileInput" accept="image/*" multiple style="display:none" onchange="App.onFiles(event)">
+
+      ${s.shots.length ? `
+        <div class="section-t">已选 ${s.shots.length} 张</div>
+        <div class="shots">
+          ${s.shots.map((d, i) => `<div class="shot"><img src="${d}"><div class="x" onclick="App.removeShot(${i})">×</div></div>`).join('')}
+        </div>
+        <div style="margin-top:14px">
+          <button class="btn primary lg block" onclick="App.runRecognize()">开始识别（${s.shots.length} 张）</button>
+        </div>` : ''}
+
+      <div class="card" style="margin-top:16px">
+        <p class="card-t">识别能力</p>
+        <p style="font-size:13px;color:var(--sub);margin:0">${AI.ready()
+          ? '已接入 <span class="tag ok">' + U.esc(AI.cfg().model) + '</span>，会同时给出每题的位置框，入库存的就是单题裁图'
+          : '未接入模型，识别返回示例数据。到<a href="#settings" onclick="App.go(\'settings\')">设置</a>里填一个 API Key 就能自动拆卷、自动裁图。'}</p>
+      </div>`;
+  },
+
+  pickImages() { document.getElementById('fileInput').click(); },
+
+  async onFiles(e) {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    try {
+      for (const f of files) this.state.shots.push(await U.compressImage(f));
+      this.render();
+    } catch (err) { U.toast(err.message, 'err'); }
+  },
+
+  removeShot(i) { this.state.shots.splice(i, 1); this.render(); },
+
+  async runRecognize() {
+    const shots = this.state.shots.slice();
+    if (!shots.length) return;
+    this.state.parsing = true;
+    this.render();
+    const names = this.state.students.map(s => s.name);
+    const results = [];
+    try {
+      for (const img of shots) {
+        const grade = this.state.students[0]?.grade || '八上';
+        let r;
+        try { r = await AI.recognize(img, { grade, studentNames: names }); }
+        catch (err) { r = { studentName: '', questions: [], _error: err.message }; }
+        // 逐题裁图
+        const qs = (r.questions || []);
+        await Promise.all(qs.map(async q => {
+          q._crop = q.bbox ? await Crop.byBox(img, q.bbox) : null;
+        }));
+        results.push({ image: img, grade, ...r });
+      }
+      this.state.results = results;
+    } finally {
+      this.state.parsing = false;
+      this.render();
+    }
+  },
+
+  viewConfirm() {
+    const st = this.state;
+    const rows = st.results.map((r, ri) => {
+      const matched = this.matchStudent(r.studentName);
+      const sid = r._studentId || matched?.id || '';
+      const stu = st.students.find(s => s.id === sid);
+      const grade = stu?.grade || r.grade;
+      const qs = (r.questions || []).filter(q => q.wrong !== false);
+      const err = r._error ? `<div class="tag red" style="margin-bottom:8px;display:inline-block">识别失败：${U.esc(r._error)}</div>` : '';
+
+      return `
+      <div class="card" data-ri="${ri}">
+        <div style="display:flex;gap:10px;margin-bottom:12px;align-items:center">
+          <img src="${r.image}" style="width:44px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--line);flex:none">
+          <div style="flex:1;min-width:0">
+            ${err}
+            <select class="input" style="padding:9px 10px;font-size:14px" onchange="App.setResultStudent(${ri}, this.value)">
+              <option value="">— 这张是谁的 —</option>
+              <optgroup label="初中">${st.students.filter(s => !GRADES_SENIOR.includes(s.grade)).map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>
+              <optgroup label="高中">${st.students.filter(s => GRADES_SENIOR.includes(s.grade)).map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>
+            </select>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--sub);margin-bottom:10px">
+          ${r._mock ? '<span class="tag warn">示例数据</span> ' : ''}识别出 ${qs.length} 道错题
+          ${r.studentName && !matched ? ` · 卷头写着「${U.esc(r.studentName)}」` : ''}
+        </div>
+
+        ${qs.length ? qs.map((q, qi) => {
+          const kp = q._kp || findKP(q.kp);
+          return `
+          <div class="qcard">
+            <div class="croprow">
+              <div class="cropbox ${q._crop ? 'cropped' : ''}" onclick="App.reframe(${ri},${qi})">
+                ${q._crop ? `<img src="${q._crop}">` : '<span>识别没给位置，点这里手动框选</span>'}
+              </div>
+              <div class="cropinfo">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+                  <span class="no">第 ${U.esc(q.no || '?')} 题</span>
+                  <span class="tag red">错</span>
+                </div>
+                <div class="stem">${U.esc(q.stem || '（无摘要）')}</div>
+              </div>
+            </div>
+            <select class="input" style="font-size:13px;padding:8px 10px;margin:8px 0" onchange="App.setKP(${ri},${qi},this.value)">
+              <option value="">— 选考点 —</option>
+              ${this.kpOptions(kp?.id, grade)}
+            </select>
+            <div class="ops">
+              ${AI.REASONS.map(x => `<button class="chip ${q.reason === x ? 'on red' : ''}" onclick="App.setReason(${ri},${qi},'${x}')">${x}</button>`).join('')}
+              <button class="chip" onclick="App.dropQuestion(${ri},${qi})">不是错题</button>
+            </div>
+          </div>`;
+        }).join('') : `<p style="font-size:13px;color:var(--sub);margin:0">这张没识别出错题，可以跳过</p>`}
+      </div>`;
+    }).join('');
+
+    return `
+      ${rows}
+      <div style="display:flex;gap:10px;margin-top:4px">
+        <button class="btn" style="flex:1" onclick="App.cancelRecognize()">重来</button>
+        <button class="btn primary" style="flex:2" onclick="App.saveResults()">确认入库</button>
+      </div>
+      <p style="font-size:12px;color:var(--sub);text-align:center;margin-top:12px">点题目小图可以重新框选。AI 只给建议，考点和错因随时能改</p>`;
+  },
+
+  kpOptions(selectedId, grade) {
+    let pool = grade ? kpByGrade(grade) : KP_LIST;
+    if (grade && grade !== '高三') {
+      // 同年级优先，另外附上同学段其它年级，防止跨册用错
+      const stage = gradeStage(grade);
+      const others = KP_LIST.filter(k => (k.stage === 's') === (stage === 'senior') && k.grade !== grade);
+      pool = pool.concat(others);
+    }
+    let html = '', lastChapter = '';
+    pool.forEach(k => {
+      if (k.chapter !== lastChapter) {
+        if (lastChapter) html += '</optgroup>';
+        html += `<optgroup label="${U.esc(k.grade)} · ${U.esc(k.chapter)}">`;
+        lastChapter = k.chapter;
+      }
+      html += `<option value="${k.id}" ${k.id === selectedId ? 'selected' : ''}>${U.esc(k.name)}</option>`;
+    });
+    return html + (lastChapter ? '</optgroup>' : '');
+  },
+
+  matchStudent(name) {
+    if (!name) return null;
+    const n = String(name).replace(/\s/g, '');
+    let hit = this.state.students.find(s => s.name === n);
+    if (hit) return hit;
+    hit = this.state.students.find(s => n.includes(s.name) || s.name.includes(n));
+    return hit || null;
+  },
+
+  setResultStudent(ri, sid) {
+    this.state.results[ri]._studentId = sid;
+    const stu = this.state.students.find(s => s.id === sid);
+    if (stu) this.state.results[ri].grade = stu.grade;
+    this.render();
+  },
+
+  setKP(ri, qi, kpId) {
+    this.state.results[ri].questions[qi]._kp = kpById(kpId);
+  },
+
+  setReason(ri, qi, reason) {
+    const q = this.state.results[ri].questions[qi];
+    q.reason = q.reason === reason ? '' : reason;
+    this.render();
+  },
+
+  dropQuestion(ri, qi) {
+    this.state.results[ri].questions[qi].wrong = false;
+    this.render();
+  },
+
+  /** 重新框选单题 */
+  reframe(ri, qi) {
+    const r = this.state.results[ri];
+    Crop.manual(r.image, (cropped) => {
+      r.questions[qi]._crop = cropped;
+      this.render();
+    });
+  },
+
+  cancelRecognize() {
+    this.state.results = [];
+    this.state.shots = [];
+    this.render();
+  },
+
+  async saveResults() {
+    const st = this.state;
+    let saved = 0, skipped = 0;
+    const batch = [];
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+
+    for (const r of st.results) {
+      const sid = r._studentId || this.matchStudent(r.studentName)?.id || (st.students.length === 1 ? st.students[0].id : '');
+      const stu = st.students.find(s => s.id === sid);
+      const qs = (r.questions || []).filter(q => q.wrong !== false);
+      if (!stu || !qs.length) { skipped += qs.length; continue; }
+      for (const q of qs) {
+        const kp = q._kp || findKP(q.kp);
+        batch.push({
+          id: U.uid('q'),
+          studentId: stu.id, studentName: stu.name, grade: stu.grade,
+          kpId: kp?.id || '', kpName: kp?.name || (q.kp || '未分类'), chapter: kp?.chapter || '',
+          image: q._crop || r.image,
+          fullImage: r.image,
+          no: q.no || '', stem: q.stem || '', reason: q.reason || '',
+          status: 'new', wrongCount: 1, source: '作业',
+          stage: 0, nextReview: tomorrow,
+          date: U.today(), createdAt: Date.now(),
+          reviewLog: [], variants: []
+        });
+        saved++;
+      }
+    }
+    if (!batch.length) { U.toast('没选出学生，或者没有要入库的题', 'err'); return; }
+    await DB.bulk('questions', batch);
+    await this.reload();
+    st.results = []; st.shots = [];
+    U.toast(`已入库 ${saved} 道错题` + (skipped ? `，跳过 ${skipped} 道` : ''));
+    this.go('home');
+  },
+
+  /* ---------- 学生 ---------- */
+  viewStudents() {
+    const list = this.state.students;
+    const junior = list.filter(s => !GRADES_SENIOR.includes(s.grade));
+    const senior = list.filter(s => GRADES_SENIOR.includes(s.grade));
+    const group = (title, arr) => arr.length ? `
+      <div class="section-t">${title} · ${arr.length} 人</div>
+      <div class="card">${arr.map(s => {
+        const qs = this.state.questions.filter(q => q.studentId === s.id);
+        const pend = qs.filter(q => q.status !== 'mastered').length;
+        return `<div class="row" onclick="App.viewStudent('${s.id}')">
+          <div class="avatar">${U.esc(s.name.slice(-2))}</div>
+          <div class="main">
+            <div class="t">${U.esc(s.name)}</div>
+            <div class="s">${U.esc(s.grade)} · 错题 ${qs.length} · 待攻克 ${pend}</div>
+          </div>
+          <div class="arrow">›</div>
+        </div>`;
+      }).join('')}</div>` : '';
+
+    return `
+      <button class="btn primary block" style="margin-bottom:4px" onclick="App.openStudentForm()">添加学生</button>
+      ${list.length ? group('初中', junior) + group('高中', senior)
+        : '<div class="empty"><p>还没有学生</p></div>'}`;
+  },
+
+  openStudentForm(id) {
+    const s = id ? this.state.students.find(x => x.id === id) : null;
+    this.modal(`
+      <h3>${s ? '编辑学生' : '添加学生'}</h3>
+      <p class="sheet-sub">年级决定 AI 的候选考点范围，填准</p>
+      <div class="field"><label>姓名</label><input class="input" id="f-name" value="${U.esc(s?.name || '')}" placeholder="李思远"></div>
+      <div class="field"><label>年级</label><select class="input" id="f-grade">
+        <optgroup label="初中">${GRADES_JUNIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
+        <optgroup label="高中">${GRADES_SENIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
+      </select></div>
+      <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="周五晚课 / 基础较弱"></div>
+      <div style="display:flex;gap:10px;margin-top:18px">
+        ${s ? `<button class="btn danger" onclick="App.delStudent('${s.id}')">删除</button>` : ''}
+        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+        <button class="btn primary" style="flex:1" onclick="App.saveStudent('${s?.id || ''}')">保存</button>
+      </div>`);
+  },
+
+  async saveStudent(id) {
+    const name = document.getElementById('f-name').value.trim();
+    const grade = document.getElementById('f-grade').value;
+    const note = document.getElementById('f-note').value.trim();
+    if (!name) { U.toast('姓名不能空', 'err'); return; }
+    const obj = id
+      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note })
+      : { id: U.uid('s'), name, grade, note, subject: '数学', createdAt: Date.now() };
+    await DB.put('students', obj);
+    await this.reload();
+    this.closeModal();
+    this.render();
+    U.toast(id ? '已更新' : '已添加');
+  },
+
+  async delStudent(id) {
+    const n = this.state.questions.filter(q => q.studentId === id).length;
+    if (!confirm(`删掉这个学生，连同他的 ${n} 道错题一起删，确定？`)) return;
+    await DB.del('students', id);
+    for (const q of this.state.questions.filter(q => q.studentId === id)) await DB.del('questions', q.id);
+    await this.reload();
+    this.closeModal();
+    this.go('students');
+    U.toast('已删除');
+  },
+
+  viewStudent(id) {
+    const s = this.state.students.find(x => x.id === id);
+    if (!s) return this.go('students');
+    const qs = this.state.questions.filter(q => q.studentId === id);
+    const pend = qs.filter(q => q.status !== 'mastered');
+    const kpStat = this.aggByKP(qs).slice(0, 5);
+
+    document.getElementById('root').innerHTML = `
+      <div class="app">
+        <div class="topbar">
+          <div style="display:flex;align-items:center;gap:10px">
+            <button class="backbtn" onclick="App.go('students')">‹</button>
+            <div><h1>${U.esc(s.name)}</h1><div class="sub">${U.esc(s.grade)} · 数学${s.note ? ' · ' + U.esc(s.note) : ''}</div></div>
+          </div>
+          <div class="acts"><button class="btn ghost" onclick="App.openStudentForm('${s.id}')">编辑</button></div>
+        </div>
+        <div class="wrap">
+          <div class="grid3" style="margin-bottom:12px">
+            <div class="metric"><b>${pend.length}</b><span>待攻克</span></div>
+            <div class="metric"><b>${qs.length - pend.length}</b><span>已掌握</span></div>
+            <div class="metric"><b>${new Set(qs.map(q => q.kpId).filter(Boolean)).size}</b><span>涉及考点</span></div>
+          </div>
+          <div class="grid2" style="margin-bottom:12px">
+            <button class="btn" onclick="App.reportFor('${s.id}')">生成周报</button>
+            <button class="btn" onclick="App.paperFor('${s.id}')">给他组卷</button>
+          </div>
+          ${kpStat.length ? `<div class="card"><p class="card-t">薄弱考点</p>${kpStat.map(k => `
+            <div style="margin-bottom:10px">
+              <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
+                <span>${U.esc(k.name)}</span><span style="color:var(--sub)">${k.count} 题</span>
+              </div>
+              <div class="bar"><i style="width:${Math.min(100, k.count / kpStat[0].count * 100)}%;background:${k.count >= 3 ? 'var(--danger)' : 'var(--warn)'}"></i></div>
+            </div>`).join('')}</div>` : ''}
+          <div class="section-t">错题 ${qs.length}</div>
+          <div class="card">${qs.length ? qs.map(q => this.wqItem(q, true)).join('') : '<p style="font-size:13px;color:var(--sub);margin:0">还没有错题</p>'}</div>
+        </div>
+        ${this.tabbar()}
+      </div>`;
+  },
+
+  reportFor(id) { this.state.report.studentId = id; this.go('report'); },
+  paperFor(id) { this.state.paperStudentId = id; this.state.paperSel.clear(); this.go('paper'); },
+
+  aggByKP(qs) {
+    const m = new Map();
+    qs.forEach(q => {
+      const key = q.kpId || q.kpName || '未分类';
+      const cur = m.get(key) || { name: q.kpName || '未分类', count: 0, kpId: q.kpId };
+      cur.count++;
+      m.set(key, cur);
+    });
+    return [...m.values()].sort((a, b) => b.count - a.count);
+  },
+
+  /* ---------- 错题库 ---------- */
+  viewBank() {
+    const f = this.state.bankFilter;
+    let list = this.state.questions;
+    if (f.studentId) list = list.filter(q => q.studentId === f.studentId);
+    if (f.status) list = list.filter(q => f.status === 'pending' ? q.status !== 'mastered' : q.status === 'mastered');
+    if (f.kpId) list = list.filter(q => q.kpId === f.kpId);
+
+    return `
+      <div class="card" style="padding:12px">
+        <div class="grid2" style="gap:8px">
+          <select class="input" onchange="App.setBankFilter('studentId', this.value)">
+            <option value="">全部学生</option>
+            ${this.state.students.map(s => `<option value="${s.id}" ${f.studentId === s.id ? 'selected' : ''}>${U.esc(s.name)}</option>`).join('')}
+          </select>
+          <select class="input" onchange="App.setBankFilter('status', this.value)">
+            <option value="">全部状态</option>
+            <option value="pending" ${f.status === 'pending' ? 'selected' : ''}>待攻克</option>
+            <option value="mastered" ${f.status === 'mastered' ? 'selected' : ''}>已掌握</option>
+          </select>
+        </div>
+      </div>
+      <div class="card">${list.length ? list.map(q => this.wqItem(q, true)).join('') : '<div class="empty" style="padding:30px 0"><p>这个条件下没有错题</p></div>'}</div>`;
+  },
+
+  setBankFilter(k, v) { this.state.bankFilter[k] = v; this.render(); },
+
+  wqItem(q, showStu) {
+    const today = U.today();
+    const due = q.status !== 'mastered' && (q.nextReview || '') <= today;
+    return `<div class="wq" onclick="App.openQuestion('${q.id}')">
+      ${q.image ? `<img class="thumb" src="${q.image}">` : '<div class="thumb ph">无图</div>'}
+      <div class="body">
+        <div class="kp">${U.esc(q.kpName)}</div>
+        <div class="meta">
+          ${showStu ? `<span>${U.esc(q.studentName)}</span>` : ''}
+          <span>${U.fmtDate(q.date)}</span>
+          ${q.reason ? `<span class="tag ${q.status === 'mastered' ? 'ok' : 'warn'}">${U.esc(q.reason)}</span>` : ''}
+          ${q.status === 'mastered' ? '<span class="tag ok">已掌握</span>' : due ? '<span class="tag red">待复习</span>' : `<span class="tag">${U.fmtDate(q.nextReview)}复习</span>`}
+        </div>
+        <div class="stem">${U.esc(q.stem || '第 ' + q.no + ' 题')}</div>
+      </div>
+    </div>`;
+  },
+
+  openQuestion(id) {
+    const q = this.state.questions.find(x => x.id === id);
+    if (!q) return;
+    const imgs = [];
+    if (q.image) imgs.push(`<img src="${q.image}" class="detailimg">
+      <button class="btn ghost block" style="font-size:12px;padding:8px;margin:-4px 0 14px" onclick="App.reframeQuestion('${q.id}')">裁得不对？重新框一下</button>`);
+    this.modal(`
+      <h3>${U.esc(q.studentName)} · 第 ${U.esc(q.no || '?')} 题</h3>
+      <p class="sheet-sub">${U.esc(q.chapter)} · ${U.esc(q.kpName)}　${U.fmtDate(q.date)}　错 ${q.wrongCount} 次</p>
+      ${imgs.join('')}
+      ${q.stem ? `<div class="card" style="margin-bottom:14px"><p class="card-t">题干摘要</p><p style="font-size:14px;margin:0">${U.esc(q.stem)}</p></div>` : ''}
+
+      <div class="field"><label>错因</label>
+        <div class="ops">${AI.REASONS.map(r => `<button class="chip ${q.reason === r ? 'on red' : ''}" onclick="App.setQReason('${q.id}','${r}')">${r}</button>`).join('')}</div>
+      </div>
+      <div class="field"><label>换考点</label>
+        <select class="input" onchange="App.setQKP('${q.id}', this.value)">
+          <option value="">— 当前：${U.esc(q.kpName)} —</option>
+          ${this.kpOptions(q.kpId, q.grade)}
+        </select>
+      </div>
+
+      <div class="card" style="margin:4px 0 14px">
+        <p class="card-t">举一反三</p>
+        ${(q.variants && q.variants.length) ? q.variants.map((v, i) => `
+          <div style="padding:9px 0;border-bottom:1px solid var(--line)">
+            <div style="font-size:13px;line-height:1.6">${i + 1}. ${U.esc(v.stem)}</div>
+            ${v.answer ? `<div style="font-size:12px;color:var(--sub);margin-top:4px">思路：${U.esc(v.answer)}</div>` : ''}
+          </div>`).join('') + `
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button class="btn" style="flex:1;font-size:13px;padding:9px" onclick="App.regenVariants('${q.id}')">换一组</button>
+            <button class="btn primary" style="flex:1;font-size:13px;padding:9px" onclick="App.printVariantSet('${q.id}')">打印这组</button>
+          </div>`
+        : `<button class="btn block" style="font-size:13px" onclick="App.regenVariants('${q.id}')">${this.state.variantLoading ? '正在出题…' : '生成 3 道同类题'}</button>`}
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn danger" onclick="App.delQuestion('${q.id}')">删除</button>
+        <button class="btn" style="flex:1" onclick="App.toggleMastered('${q.id}')">${q.status === 'mastered' ? '退回待攻克' : '标记已掌握'}</button>
+        <button class="btn primary" style="flex:1" onclick="App.closeModal()">关闭</button>
+      </div>`);
+  },
+
+  /** 详情里重新框选，顺手把老数据的整卷图换成单题图 */
+  reframeQuestion(id) {
+    const q = this.state.questions.find(x => x.id === id);
+    if (!q) return;
+    const src = q.fullImage || q.image;
+    if (!q.fullImage) q.fullImage = src;
+    Crop.manual(src, async (cropped) => {
+      q.image = cropped;
+      await DB.put('questions', q);
+      await this.reload();
+      this.openQuestion(id);
+      U.toast('已重新裁切');
+    });
+  },
+
+  async setQReason(id, r) {    const q = this.state.questions.find(x => x.id === id);
+    q.reason = q.reason === r ? '' : r;
+    await DB.put('questions', q);
+    this.openQuestion(id);
+  },
+
+  async setQKP(id, kpId) {
+    if (!kpId) return;
+    const kp = kpById(kpId);
+    const q = this.state.questions.find(x => x.id === id);
+    q.kpId = kp.id; q.kpName = kp.name; q.chapter = kp.chapter;
+    await DB.put('questions', q);
+    await this.reload();
+    this.openQuestion(id);
+  },
+
+  async toggleMastered(id) {
+    const q = this.state.questions.find(x => x.id === id);
+    q.status = q.status === 'mastered' ? 'new' : 'mastered';
+    if (q.status === 'mastered') q.masteredAt = U.today();
+    await DB.put('questions', q);
+    await this.reload();
+    this.closeModal();
+    this.render();
+    U.toast(q.status === 'mastered' ? '已标记掌握' : '已退回待攻克');
+  },
+
+  async delQuestion(id) {
+    if (!confirm('删除这道错题？')) return;
+    await DB.del('questions', id);
+    await this.reload();
+    this.closeModal();
+    this.render();
+    U.toast('已删除');
+  },
+
+  /* ---------- 变式题 ---------- */
+  async regenVariants(id) {
+    const q = this.state.questions.find(x => x.id === id);
+    if (!q) return;
+    this.state.variantLoading = true;
+    this.openQuestion(id);
+    try {
+      const items = await AI.generateVariants(q, 3);
+      q.variants = items;
+      await DB.put('questions', q);
+      await this.reload();
+      this.openQuestion(id);
+      U.toast(AI.ready() ? '已生成 3 道' : '这是示例题，接上模型才会按你的考点出');
+    } catch (err) {
+      U.toast(err.message, 'err');
+    } finally {
+      this.state.variantLoading = false;
+    }
+  },
+
+  printVariantSet(id) {
+    const q = this.state.questions.find(x => x.id === id);
+    if (!q || !q.variants?.length) return;
+    document.getElementById('printArea').innerHTML = `
+      <div class="print-sheet">
+        <h2>错题重做 · ${U.esc(q.kpName)}</h2>
+        <div class="meta">姓名 __________　日期 ____________</div>
+        <div class="print-q">
+          <div class="t">原题（第 ${U.esc(q.no || '?')} 题）</div>
+          ${q.image ? `<img src="${q.image}">` : `<div class="stem">${U.esc(q.stem)}</div>`}
+          <div class="blank"></div>
+        </div>
+        ${q.variants.map((v, i) => `
+          <div class="print-q">
+            <div class="t">变式 ${i + 1}</div>
+            <div class="stem">${U.esc(v.stem)}</div>
+            <div class="blank"></div>
+          </div>`).join('')}
+      </div>`;
+    window.print();
+  },
+
+  /* ---------- 复习 ---------- */
+  startReview() {
+    this.state.reviewQueue = this.dueList();
+    this.state.reviewIdx = 0;
+    this.state.reviewDone = 0;
+    this.go('review');
+  },
+
+  viewReview() {
+    const st = this.state;
+    const queue = st.reviewQueue || [];
+    if (!queue.length) {
+      return `<div class="empty"><div class="big">✓</div><p>今天没有要复习的错题</p>
+        <button class="btn" onclick="App.go('home')">回首页</button></div>`;
+    }
+    if (st.reviewIdx >= queue.length) {
+      return `<div class="empty">
+        <div class="big">✓</div>
+        <p>复习完了，${queue.length} 道里做对 ${st.reviewDone} 道</p>
+        <p style="font-size:13px;color:var(--sub);margin-top:-8px">做对的会往后推 ${REVIEW_GAPS.join('/')} 天，做错的明天再来一次</p>
+        <button class="btn primary" onclick="App.go('home')">回首页</button>
+      </div>`;
+    }
+    const q = queue[st.reviewIdx];
+    return `
+      <div class="reviewbar">
+        <span>${st.reviewIdx + 1} / ${queue.length}</span>
+        <div class="bar" style="flex:1"><i style="width:${(st.reviewIdx / queue.length * 100)}%"></i></div>
+      </div>
+      <div class="card">
+        <div class="meta" style="margin-bottom:10px">
+          <span class="tag">${U.esc(q.studentName)}</span>
+          <span class="tag blue">${U.esc(q.kpName)}</span>
+          ${q.reason ? `<span class="tag warn">${U.esc(q.reason)}</span>` : ''}
+        </div>
+        ${q.image ? `<img src="${q.image}" class="detailimg">` : `<div style="font-size:14px;line-height:1.7">${U.esc(q.stem)}</div>`}
+        ${q.stem && q.image ? `<p style="font-size:13px;color:var(--sub);margin:10px 0 0">${U.esc(q.stem)}</p>` : ''}
+      </div>
+      <div class="grid2">
+        <button class="btn danger lg" onclick="App.answerReview(false)">还是错</button>
+        <button class="btn primary lg" onclick="App.answerReview(true)">做对了</button>
+      </div>
+      <p style="font-size:12px;color:var(--sub);text-align:center;margin-top:12px">让他先重做一遍，再点结果</p>`;
+  },
+
+  async answerReview(ok) {
+    const st = this.state;
+    const q = st.reviewQueue[st.reviewIdx];
+    if (!q) return;
+    const today = U.today();
+    if (ok) {
+      q.stage = Math.min(REVIEW_GAPS.length - 1, (q.stage || 0) + 1);
+      q.reviewLog = q.reviewLog || [];
+      q.reviewLog.push({ date: today, ok: true });
+      st.reviewDone++;
+      if (q.stage >= REVIEW_GAPS.length - 1) {
+        q.status = 'mastered';
+        q.masteredAt = today;
+      }
+    } else {
+      q.stage = Math.max(0, (q.stage || 0) - 1);
+      q.wrongCount = (q.wrongCount || 1) + 1;
+      q.reviewLog = q.reviewLog || [];
+      q.reviewLog.push({ date: today, ok: false });
+    }
+    const gap = REVIEW_GAPS[Math.min(q.stage, REVIEW_GAPS.length - 1)];
+    const d = new Date();
+    d.setDate(d.getDate() + gap);
+    q.nextReview = d.toISOString().slice(0, 10);
+    await DB.put('questions', q);
+    st.reviewIdx++;
+    this.render();
+  },
+
+  /* ---------- 组卷 ---------- */
+  viewPaper() {
+    const sid = this.state.paperStudentId;
+    const pool = (sid
+      ? this.state.questions.filter(q => q.studentId === sid)
+      : this.state.questions).filter(q => q.status !== 'mastered');
+    const selCount = this.state.paperSel.size;
+
+    return `
+      <div class="card" style="padding:12px">
+        <select class="input" onchange="App.setPaperStudent(this.value)">
+          <option value="">全部学生的待攻克错题（${this.state.questions.filter(q => q.status !== 'mastered').length}）</option>
+          ${this.state.students.map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="card">
+        ${pool.length ? pool.map(q => `
+          <div class="wq" style="cursor:pointer" onclick="App.toggleSel('${q.id}')">
+            <div style="width:24px;flex:none;display:flex;align-items:center">
+              <span class="cbox ${this.state.paperSel.has(q.id) ? 'on' : ''}">${this.state.paperSel.has(q.id) ? '✓' : ''}</span>
+            </div>
+            <div class="body">
+              <div class="kp">${U.esc(q.kpName)}</div>
+              <div class="meta"><span>${U.esc(q.studentName)}</span><span>第 ${U.esc(q.no || '?')} 题</span><span>${U.fmtDate(q.date)}</span></div>
+            </div>
+          </div>`).join('') : '<div class="empty" style="padding:30px 0"><p>没有待攻克的错题</p></div>'}
+      </div>
+      <div style="position:sticky;bottom:84px;background:var(--bg);padding:10px 0">
+        <button class="btn primary lg block" onclick="App.doPrint()" ${selCount ? '' : 'disabled'}>
+          ${selCount ? `生成重做卷（${selCount} 题）` : '先勾选错题'}
+        </button>
+      </div>`;
+  },
+
+  setPaperStudent(v) {
+    this.state.paperStudentId = v;
+    this.state.paperSel.clear();
+    this.render();
+  },
+
+  toggleSel(id) {
+    const s = this.state.paperSel;
+    s.has(id) ? s.delete(id) : s.add(id);
+    this.render();
+  },
+
+  doPrint() {
+    const qs = [...this.state.paperSel].map(id => this.state.questions.find(q => q.id === id)).filter(Boolean);
+    if (!qs.length) return;
+    const stu = this.state.students.find(s => s.id === this.state.paperStudentId);
+    const title = stu ? `${stu.name} · 错题重做` : '错题重做卷';
+    document.getElementById('printArea').innerHTML = `
+      <div class="print-sheet">
+        <h2>${U.esc(title)}</h2>
+        <div class="meta">姓名 __________　日期 ____________　共 ${qs.length} 题</div>
+        ${qs.map((q, i) => `
+          <div class="print-q">
+            <div class="t">${i + 1}. ${U.esc(q.kpName)}</div>
+            ${q.image ? `<img src="${q.image}">` : `<div class="stem">${U.esc(q.stem)}</div>`}
+            <div class="blank"></div>
+          </div>`).join('')}
+      </div>`;
+    window.print();
+  },
+
+  /* ---------- 学情 ---------- */
+  viewStats() {
+    const qs = this.state.questions;
+    if (!qs.length) return '<div class="empty"><p>还没有数据</p></div>';
+    const byKP = this.aggByKP(qs);
+    const max = byKP[0]?.count || 1;
+    const byChapter = (() => {
+      const m = new Map();
+      qs.forEach(q => { const k = q.chapter || '未分类'; m.set(k, (m.get(k) || 0) + 1); });
+      return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    })();
+    const byReason = (() => {
+      const m = new Map();
+      qs.forEach(q => { if (q.reason) m.set(q.reason, (m.get(q.reason) || 0) + 1); });
+      return [...m.entries()].sort((a, b) => b[1] - a[1]);
+    })();
+
+    return `
+      <button class="btn primary block" style="margin-bottom:12px" onclick="App.go('report')">生成家长周报</button>
+      <div class="card">
+        <p class="card-t">全班高频错点 TOP 10</p>
+        ${byKP.slice(0, 10).map((k, i) => `
+          <div style="margin-bottom:11px">
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
+              <span>${i + 1}. ${U.esc(k.name)}</span><span style="color:var(--sub)">${k.count} 题</span>
+            </div>
+            <div class="bar"><i style="width:${k.count / max * 100}%"></i></div>
+          </div>`).join('')}
+      </div>
+      <div class="card">
+        <p class="card-t">错得最多的章节</p>
+        ${byChapter.map(([c, n]) => `<div class="row"><div class="main"><div class="t">${U.esc(c)}</div></div><span class="tag">${n} 题</span></div>`).join('')}
+      </div>
+      <div class="card">
+        <p class="card-t">错因分布</p>
+        ${byReason.length ? byReason.map(([r, n]) => `
+          <div style="margin-bottom:10px">
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
+              <span>${U.esc(r)}</span><span style="color:var(--sub)">${n}</span>
+            </div>
+            <div class="bar"><i style="width:${n / byReason[0][1] * 100}%;background:var(--warn)"></i></div>
+          </div>`).join('') : '<p style="font-size:13px;color:var(--sub);margin:0">录题时标了错因才看得到</p>'}
+      </div>`;
+  },
+
+  /* ---------- 家长周报 ---------- */
+  viewReport() {
+    const st = this.state;
+    const r = st.report;
+    const stu = st.students.find(s => s.id === r.studentId);
+
+    const picker = `
+      <div class="card" style="padding:12px">
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <select class="input" onchange="App.setReportStu(this.value)">
+            <option value="">— 选学生 —</option>
+            ${st.students.map(s => `<option value="${s.id}" ${r.studentId === s.id ? 'selected' : ''}>${U.esc(s.name)}</option>`).join('')}
+          </select>
+          <select class="input" onchange="App.setReportDays(this.value)">
+            <option value="7" ${r.days === 7 ? 'selected' : ''}>最近 7 天</option>
+            <option value="14" ${r.days === 14 ? 'selected' : ''}>最近 14 天</option>
+            <option value="30" ${r.days === 30 ? 'selected' : ''}>最近 30 天</option>
+          </select>
+        </div>
+        <button class="btn primary block" onclick="App.makeReport()" ${r.studentId && !r.loading ? '' : 'disabled'}>
+          ${r.loading ? '正在生成…' : '生成周报'}
+        </button>
+      </div>`;
+
+    if (!stu) return picker + '<div class="empty"><p>先选一个学生</p></div>';
+    if (!r.data) return picker;
+
+    const d = r.data;
+    return `
+      ${picker}
+      <div class="reportcard" id="reportCard">
+        <div class="rc-head">
+          <div class="rc-name">${U.esc(stu.name)}</div>
+          <div class="rc-meta">${U.esc(stu.grade)} · ${U.esc(d.period)}</div>
+        </div>
+        <div class="rc-nums">
+          <div><b>${d.added}</b><span>新增错题</span></div>
+          <div><b>${d.mastered}</b><span>已攻克</span></div>
+          <div><b>${d.pending}</b><span>待攻克</span></div>
+        </div>
+        <div class="rc-summary">${U.esc(d.summary)}</div>
+        <div class="rc-block"><span class="rc-k">进步</span><p>${U.esc(d.progress)}</p></div>
+        <div class="rc-block"><span class="rc-k">重点</span><p>${U.esc(d.focus)}</p></div>
+        <div class="rc-block"><span class="rc-k">建议</span><p>${U.esc(d.advice)}</p></div>
+        <div class="rc-foot">数学 · ${U.esc(d.period)}</div>
+      </div>
+      <div class="grid2" style="margin-top:12px">
+        <button class="btn" onclick="App.copyReport()">复制文字</button>
+        <button class="btn" onclick="App.saveReportImage()">存成图片</button>
+      </div>
+      <button class="btn ghost block" style="margin-top:8px" onclick="App.makeReport()">换个说法重新生成</button>`;
+  },
+
+  setReportStu(v) { this.state.report.studentId = v; this.state.report.data = null; this.render(); },
+  setReportDays(v) { this.state.report.days = +v; this.state.report.data = null; this.render(); },
+
+  async makeReport() {
+    const st = this.state;
+    const r = st.report;
+    const stu = st.students.find(s => s.id === r.studentId);
+    if (!stu) return;
+    r.loading = true;
+    this.render();
+
+    const from = new Date(Date.now() - r.days * 86400000).toISOString().slice(0, 10);
+    const qs = st.questions.filter(q => q.studentId === stu.id);
+    const inRange = qs.filter(q => (q.date || '') >= from);
+    const masteredInRange = qs.filter(q => (q.masteredAt || '') >= from);
+    const reviewOk = qs.reduce((n, q) => n + (q.reviewLog || []).filter(l => l.ok && l.date >= from).length, 0);
+    const weak = this.aggByKP(qs).slice(0, 3);
+
+    const reasonMap = new Map();
+    inRange.forEach(q => { if (q.reason) reasonMap.set(q.reason, (reasonMap.get(q.reason) || 0) + 1); });
+    const reasons = [...reasonMap.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+
+    const period = r.days === 7 ? '最近一周' : r.days === 14 ? '最近两周' : '最近一个月';
+    const payload = {
+      student: stu, period,
+      added: inRange.length,
+      mastered: Math.max(masteredInRange.length, reviewOk),
+      pending: qs.filter(q => q.status !== 'mastered').length,
+      weakPoints: weak, reasons
+    };
+
+    try {
+      const text = await AI.generateReport(payload);
+      r.data = Object.assign({}, payload, text);
+    } catch (err) {
+      U.toast(err.message, 'err');
+      r.data = null;
+    } finally {
+      r.loading = false;
+      this.render();
+    }
+  },
+
+  copyReport() {
+    const d = this.state.report.data;
+    if (!d) return;
+    const stu = this.state.students.find(s => s.id === this.state.report.studentId);
+    const text = [
+      `【${stu.name} · ${d.period}学情】`,
+      d.summary,
+      ``,
+      `新增错题 ${d.added} 道，攻克 ${d.mastered} 道，待攻克 ${d.pending} 道。`,
+      ``,
+      `进步：${d.progress}`,
+      ``,
+      `下周重点：${d.focus}`,
+      ``,
+      `建议：${d.advice}`
+    ].join('\n');
+    navigator.clipboard.writeText(text)
+      .then(() => U.toast('已复制，可以直接粘到微信'))
+      .catch(() => U.toast('复制失败，手动选一下吧', 'err'));
+  },
+
+  /** 用 canvas 画一张 750 宽的卡片（先试画一遍量高度，再正式画） */
+  _reportCanvas() {
+    const d = this.state.report.data;
+    if (!d) return null;
+    const stu = this.state.students.find(s => s.id === this.state.report.studentId);
+    const W = 750, PAD = 48, CW = W - PAD * 2;
+    const F = '"PingFang SC","Microsoft YaHei",sans-serif';
+    const NO_START = '。，、；：？！）》」』”';
+
+    const probe = document.createElement('canvas').getContext('2d');
+    const wrap = (text, font, maxW) => {
+      probe.font = font;
+      const lines = [];
+      let line = '';
+      [...String(text || '')].forEach(ch => {
+        const t = line + ch;
+        if (probe.measureText(t).width > maxW && line) {
+          if (NO_START.includes(ch)) { lines.push(t); line = ''; }
+          else { lines.push(line); line = ch; }
+        } else line = t;
+      });
+      if (line) lines.push(line);
+      return lines;
+    };
+
+    const fName = `600 44px ${F}`, fMeta = `26px ${F}`, fNum = `600 52px ${F}`;
+    const fLabel = `24px ${F}`, fSum = `500 30px ${F}`, fK = `500 26px ${F}`, fBody = `26px ${F}`, fFoot = `24px ${F}`;
+    const LH_SUM = 46, LH_BODY = 40;
+
+    const sumLines = wrap(d.summary, fSum, CW);
+    const blocks = [
+      { k: '进步', t: d.progress },
+      { k: '重点', t: d.focus },
+      { k: '建议', t: d.advice }
+    ].map(b => ({ ...b, lines: wrap(b.t, fBody, CW) }));
+
+    const draw = (c) => {
+      c.fillStyle = '#ffffff';
+      c.fillRect(0, 0, W, 3000);
+      c.fillStyle = '#2563eb';
+      c.fillRect(0, 0, W, 5);
+
+      let y = 52;
+      c.fillStyle = '#16181d';
+      c.font = fName;
+      c.fillText(stu.name, PAD, y + 42);
+      y += 60;
+      c.fillStyle = '#6b7280';
+      c.font = fMeta;
+      c.fillText(`${stu.grade} · ${d.period}`, PAD, y + 22);
+      y += 44;
+
+      const nums = [[d.added, '新增错题'], [d.mastered, '已攻克'], [d.pending, '待攻克']];
+      const colW = CW / 3;
+      nums.forEach(([n, label], i) => {
+        const x = PAD + i * colW;
+        c.fillStyle = '#16181d';
+        c.font = fNum;
+        c.fillText(String(n), x, y + 50);
+        c.fillStyle = '#6b7280';
+        c.font = fLabel;
+        c.fillText(label, x, y + 86);
+      });
+      y += 108;
+
+      c.strokeStyle = '#e6e8eb';
+      c.lineWidth = 1;
+      c.beginPath(); c.moveTo(PAD, y); c.lineTo(W - PAD, y); c.stroke();
+      y += 46;
+
+      c.fillStyle = '#16181d';
+      c.font = fSum;
+      sumLines.forEach(l => { c.fillText(l, PAD, y + 22); y += LH_SUM; });
+      y += 22;
+
+      blocks.forEach(b => {
+        c.fillStyle = '#2563eb';
+        c.font = fK;
+        c.fillText(b.k, PAD, y + 20);
+        y += 38;
+        c.fillStyle = '#3f444c';
+        c.font = fBody;
+        b.lines.forEach(l => { c.fillText(l, PAD, y + 16); y += LH_BODY; });
+        y += 20;
+      });
+
+      y += 6;
+      c.fillStyle = '#9aa0a8';
+      c.font = fFoot;
+      c.fillText('数学 · 学情简报', PAD, y + 22);
+      return y + 22;
+    };
+
+    const endY = draw(probe);
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = Math.round(endY + 46);
+    draw(cv.getContext('2d'));
+    return cv;
+  },
+
+  saveReportImage() {
+    const cv = this._reportCanvas();
+    if (!cv) return;
+    const stu = this.state.students.find(s => s.id === this.state.report.studentId);
+    const a = document.createElement('a');
+    a.href = cv.toDataURL('image/png');
+    a.download = `${stu.name}-学情-${U.today()}.png`;
+    a.click();
+    U.toast('图片已保存');
+  },
+
+  /* ---------- 设置 ---------- */
+  viewSettings() {
+    const c = AI.cfg();
+    const preset = AI.PRESETS[c.provider] || {};
+    return `
+      <div class="card">
+        <p class="card-t">AI 识别</p>
+        <div class="field"><label>服务商</label>
+          <select class="input" onchange="App.onProviderChange(this.value)">
+            ${Object.entries(AI.PRESETS).map(([k, v]) => `<option value="${k}" ${c.provider === k ? 'selected' : ''}>${v.name}</option>`).join('')}
+          </select>
+          <p style="font-size:12px;color:var(--sub);margin:6px 0 0">${preset.hint || ''}</p>
+        </div>
+        <div class="field"><label>API Key</label>
+          <input class="input" type="password" id="s-key" value="${U.esc(c.apiKey)}" placeholder="sk-..." autocomplete="off">
+          <p style="font-size:12px;color:var(--sub);margin:6px 0 0">只存在你这台机器的浏览器里，不上传任何服务器</p>
+        </div>
+        <div class="grid2" style="gap:10px">
+          <div class="field"><label>视觉模型</label><input class="input" id="s-model" value="${U.esc(c.model)}"></div>
+          <div class="field"><label>文本模型</label><input class="input" id="s-textmodel" value="${U.esc(c.textModel || '')}"></div>
+        </div>
+        <button class="btn primary block" onclick="App.saveAICfg()">保存</button>
+        <p style="font-size:12px;color:var(--sub);margin:10px 0 0">视觉模型拆卷，文本模型出变式题和写周报。同一家服务商填一个 Key 就行。</p>
+      </div>
+
+      <div class="card">
+        <p class="card-t">数据</p>
+        <div class="row"><div class="main"><div class="t">学生 ${this.state.students.length} 人</div><div class="s">错题 ${this.state.questions.length} 道</div></div></div>
+        <div style="display:flex;gap:10px;margin-top:12px">
+          <button class="btn" style="flex:1" onclick="App.exportData()">导出备份</button>
+          <button class="btn" style="flex:1" onclick="App.importData()">导入备份</button>
+        </div>
+        <button class="btn danger block" style="margin-top:10px" onclick="App.clearAll()">清空全部数据</button>
+        <p style="font-size:12px;color:var(--sub);margin:10px 0 0">数据存在这台电脑的浏览器里。换电脑、清缓存前先导出。</p>
+      </div>
+
+      <div class="card">
+        <p class="card-t">加密仓库</p>
+        <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.6">
+          把全部数据加密成一个文件，AES-256-GCM，密钥只在你脑子里。文件可以丢网盘、私有仓库、微信文件传输助手，换设备导入就恢复。
+        </p>
+        <div class="grid2" style="gap:10px">
+          <button class="btn primary" onclick="App.openVaultExport()">加密导出</button>
+          <button class="btn" onclick="App.openVaultImport()">导入加密包</button>
+        </div>
+        ${Vault.supported ? '' : '<p style="font-size:12px;color:var(--danger);margin:10px 0 0">当前环境不支持 Web Crypto，需要 https 或 localhost</p>'}
+      </div>
+
+      <div class="card">
+        <p class="card-t">知识点覆盖</p>
+        <div class="row"><div class="main"><div class="t">初中</div><div class="s">六册 · 人教版</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 'j').length} 个考点</span></div>
+        <div class="row"><div class="main"><div class="t">高中</div><div class="s">必修 + 选必 · 人教 A 版</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 's').length} 个考点</span></div>
+      </div>
+
+      <div class="card">
+        <p class="card-t">演示数据</p>
+        <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
+      </div>
+
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.2 · 初中 + 高中 · 数据本地存储</p>`;
+  },
+
+  onProviderChange(p) {
+    const preset = AI.PRESETS[p];
+    AI.save({ provider: p, baseUrl: preset.baseUrl, model: preset.model, textModel: preset.textModel });
+    this.render();
+  },
+
+  saveAICfg() {
+    AI.save({
+      apiKey: document.getElementById('s-key').value.trim(),
+      model: document.getElementById('s-model').value.trim(),
+      textModel: document.getElementById('s-textmodel').value.trim()
+    });
+    U.toast('已保存');
+    this.render();
+  },
+
+  /* ---------- 加密仓库 ---------- */
+  openVaultExport() {
+    if (!Vault.supported) { U.toast('当前环境不支持加密，需 https 或 localhost', 'err'); return; }
+    this.modal(`
+      <h3>加密导出</h3>
+      <p class="sheet-sub">口令丢了数据就解不开，没有找回这回事。想清楚再设。</p>
+      <div class="field"><label>设置口令</label>
+        <input class="input" type="password" id="vp1" autocomplete="new-password" placeholder="至少 8 位，长一点更好"></div>
+      <div class="field"><label>再输一次</label>
+        <input class="input" type="password" id="vp2" autocomplete="new-password"></div>
+      <div id="vp-hint" style="font-size:12px;color:var(--sub);margin:-4px 0 16px;min-height:18px"></div>
+      <div style="display:flex;gap:10px">
+        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+        <button class="btn primary" style="flex:1" onclick="App.doVaultExport()">加密导出</button>
+      </div>`);
+    setTimeout(() => {
+      const el = document.getElementById('vp1');
+      if (!el) return;
+      el.focus();
+      el.oninput = () => {
+        const s = Vault.strength(el.value);
+        const txt = ['太短了', '有点弱，再加长些', '可以了', '很强'][s];
+        const h = document.getElementById('vp-hint');
+        if (h) h.textContent = el.value ? `强度：${txt}` : '';
+      };
+    }, 40);
+  },
+
+  async doVaultExport() {
+    const p1 = document.getElementById('vp1').value;
+    const p2 = document.getElementById('vp2').value;
+    if (p1.length < 8) { U.toast('口令至少 8 位', 'err'); return; }
+    if (p1 !== p2) { U.toast('两次输入不一致', 'err'); return; }
+    try {
+      U.toast('正在加密…');
+      const payload = {
+        students: this.state.students,
+        questions: this.state.questions,
+        exportedAt: new Date().toISOString(),
+        counts: { students: this.state.students.length, questions: this.state.questions.length }
+      };
+      const sealed = await Vault.seal(payload, p1);
+      const blob = new Blob([JSON.stringify(sealed, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `错题库-加密-${U.today()}.vault.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      this.closeModal();
+      U.toast(`已加密导出 ${payload.counts.questions} 道错题`);
+    } catch (err) {
+      U.toast('导出失败：' + err.message, 'err');
+    }
+  },
+
+  openVaultImport() {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const payload = JSON.parse(await f.text());
+        if (payload.format !== 'math-wrongbook-vault') throw new Error('这不是加密备份文件');
+        this.state._pendingVault = payload;
+        this.modal(`
+          <h3>导入加密包</h3>
+          <p class="sheet-sub">${U.esc(payload.createdAt?.slice(0, 10) || '')} 导出的备份，输入当时设的口令</p>
+          <div class="field"><label>口令</label>
+            <input class="input" type="password" id="vi1" autocomplete="off"></div>
+          <div style="display:flex;gap:10px;margin-top:18px">
+            <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+            <button class="btn primary" style="flex:1" onclick="App.doVaultImport()">解密导入</button>
+          </div>`);
+        setTimeout(() => document.getElementById('vi1')?.focus(), 40);
+      } catch (err) {
+        U.toast('读取失败：' + err.message, 'err');
+      }
+    };
+    inp.click();
+  },
+
+  async doVaultImport() {
+    const pw = document.getElementById('vi1').value;
+    const payload = this.state._pendingVault;
+    if (!payload) return;
+    try {
+      U.toast('正在解密…');
+      const data = await Vault.open(payload, pw);
+      if (!data.students || !data.questions) throw new Error('内容不完整');
+      const merge = await this.askImportMode(data);
+      if (!merge) return;
+      if (merge === 'replace') {
+        await DB.clear('students');
+        await DB.clear('questions');
+      }
+      await DB.bulk('students', data.students);
+      await DB.bulk('questions', data.questions);
+      await this.reload();
+      this.closeModal();
+      this.state._pendingVault = null;
+      this.render();
+      U.toast(`已导入 ${data.students.length} 人、${data.questions.length} 道错题`);
+    } catch (err) {
+      U.toast(err.message, 'err');
+    }
+  },
+
+  askImportMode(data) {
+    return new Promise((resolve) => {
+      this.modal(`
+        <h3>怎么合并</h3>
+        <p class="sheet-sub">这个包里有 ${data.students.length} 个学生、${data.questions.length} 道错题</p>
+        <button class="btn primary block" style="margin-bottom:10px" onclick="App._resolveImport('merge')">合并到现有数据</button>
+        <button class="btn block" style="margin-bottom:10px" onclick="App._resolveImport('replace')">先清空再导入</button>
+        <button class="btn ghost block" onclick="App._resolveImport(null)">取消</button>`);
+      this._importResolver = resolve;
+    });
+  },
+
+  _resolveImport(mode) {
+    if (this._importResolver) { this._importResolver(mode); this._importResolver = null; }
+  },
+
+  exportData() {
+    const data = { version: 2, exportedAt: new Date().toISOString(), students: this.state.students, questions: this.state.questions };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `错题备份-${U.today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    U.toast('已导出');
+  },
+
+  importData() {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json';
+    inp.onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (!data.students || !data.questions) throw new Error('格式不对');
+        if (!confirm(`导入 ${data.students.length} 个学生、${data.questions.length} 道错题？会覆盖同 id 记录`)) return;
+        await DB.bulk('students', data.students);
+        await DB.bulk('questions', data.questions);
+        await this.reload();
+        this.render();
+        U.toast('导入完成');
+      } catch (err) { U.toast('导入失败：' + err.message, 'err'); }
+    };
+    inp.click();
+  },
+
+  async clearAll() {
+    if (!confirm('清空所有学生和错题？这一步不可撤销，建议先导出备份。')) return;
+    if (!confirm('真的确定？数据会全部消失。')) return;
+    await DB.clear('students');
+    await DB.clear('questions');
+    await this.reload();
+    this.go('home');
+    U.toast('已清空');
+  },
+
+  async seedDemo() {
+    if (!confirm('会添加几个演示学生和错题，方便你先看效果。继续？')) return;
+    const demo = [
+      { name: '李思远', grade: '八上' }, { name: '陈雨桐', grade: '八上' },
+      { name: '周小雅', grade: '八下' }, { name: '王浩然', grade: '九上' },
+      { name: '许嘉禾', grade: '高一' }, { name: '林书言', grade: '高二' }
+    ];
+    const students = demo.map(d => ({ id: U.uid('s'), name: d.name, grade: d.grade, subject: '数学', note: '', createdAt: Date.now() }));
+    await DB.bulk('students', students);
+    const reasons = AI.REASONS;
+    const qs = [];
+    students.forEach((s, si) => {
+      const pool = kpByGrade(s.grade);
+      const n = 4 + (si % 4);
+      for (let i = 0; i < n; i++) {
+        const kp = pool[(si * 7 + i * 3) % pool.length];
+        const d = new Date(Date.now() - (i * 2 + si) * 86400000);
+        qs.push({
+          id: U.uid('q'), studentId: s.id, studentName: s.name, grade: s.grade,
+          kpId: kp.id, kpName: kp.name, chapter: kp.chapter,
+          image: '', fullImage: '', no: String(i * 2 + 3),
+          stem: `演示数据：这道题在${kp.name}上出错了`,
+          reason: reasons[(si + i) % reasons.length],
+          status: 'new', wrongCount: 1 + (i % 3), source: '作业',
+          stage: i % 3, nextReview: d.toISOString().slice(0, 10),
+          date: d.toISOString().slice(0, 10), createdAt: Date.now() - i * 1000,
+          reviewLog: [], variants: []
+        });
+      }
+    });
+    await DB.bulk('questions', qs);
+    await this.reload();
+    this.render();
+    U.toast('演示数据已就绪');
+  },
+
+  /* ---------- 模态 ---------- */
+  modal(html) {
+    this.closeModal();
+    const m = document.createElement('div');
+    m.className = 'mask';
+    m.id = 'modal';
+    m.innerHTML = `<div class="sheet">${html}</div>`;
+    m.onclick = (e) => { if (e.target === m) App.closeModal(); };
+    document.body.appendChild(m);
+  },
+
+  closeModal() {
+    const m = document.getElementById('modal');
+    if (m) m.remove();
+  }
+};
+
+window.App = App;
+document.addEventListener('DOMContentLoaded', () => App.init());
