@@ -43,7 +43,7 @@ https://yun-ai-base.github.io/math-wrongbook/
 | 学情 | 高频错点 TOP10（默认只看未掌握）、错题最多的章节、错因分布 |
 | 手机直传 | 电脑跑 `serve.js` 时，手机拍完直接传到电脑收取，不用导加密包；带 `transferId`，收取时点两次也不会重复入库 |
 | 数据 | IndexedDB 本地存储，导出/导入 JSON 备份 |
-| 离线 | 已注册 Service Worker，第一次打开过之后断网也能用，录题复习都不依赖网络 |
+| 离线 | 当前版本为保证页面稳定，暂不启用 Service Worker 缓存；手动录题、组卷、复习不依赖网络，但重新打开页面和 AI 识别需要联网 |
 | 加密仓库 | AES-256-GCM 加密成单个文件，可丢网盘/私有仓库/微信，跨设备搬运 |
 
 ## 手机和电脑怎么互通
@@ -87,11 +87,12 @@ https://yun-ai-base.github.io/math-wrongbook/
 
 ## 离线怎么用
 
-第一次联网打开过之后，页面和代码就缓存在本地了。之后教室里断网、地铁上没信号，照样能打开、能录题、能复习——数据本来就存在浏览器里。
+当前版本**暂不启用 Service Worker 离线缓存**。原因是旧缓存曾导致部分浏览器页面空白，因此现在优先保证线上页面每次都能加载到最新代码。
 
-- 页面导航走 network-first：有网时每次都会检查新版，不会卡在旧版本
-- js/css 走 stale-while-revalidate：先出页面再后台更新，第二次打开就是新的
-- AI 识别本来就需要联网，断网时这部分会提示超时，但手动录题、组卷、复习完全不受影响
+- 页面已经打开时，手动录题、组卷、复习等本地功能不受网络影响
+- 刷新或重新打开页面仍需要联网
+- AI 识别、变式题和课后反馈本来就需要联网
+- 旧版本残留的 Service Worker 会在更新后自动清理并卸载；如果本机仍打开空白页，关闭该标签页，重新打开 https://yun-ai-base.github.io/math-wrongbook/ 即可
 
 ## 安全边界（说清楚，别误会）
 
@@ -233,7 +234,7 @@ paper:    id, image(整卷原图), createdAt
 
 ```
 index.html            入口
-sw.js                 离线缓存（Service Worker）
+sw.js                 旧 Service Worker 的临时清理脚本（当前页面不再注册）
 serve.js              本地静态服务器 + 局域网收件箱（零依赖）
 .inbox.json           手机传来的题的临时落点，电脑收取后清空（不会部署到线上）
 start.bat             Windows 一键启动
