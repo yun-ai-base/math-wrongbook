@@ -1,5 +1,5 @@
 /**
- * 错题系统 · 数学版 v0.9（深圳 · 北师大初中 + 人教A高中）
+ * 错题系统 · 数学版 v1.1（深圳 · 北师大初中 + 人教A高中）
  * 纯前端 + IndexedDB，数据全部留在本机
  */
 const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
@@ -27,6 +27,7 @@ const App = {
     printAnswer: true,       // 重做卷是否附答案与关键步骤页
     paperCount: 10,          // 一键组卷默认题量
     captureStudentId: '',    // 拍照前指定的学生：决定 AI 只喂哪个年级的考点
+    scheduleOffset: 0,       // 上课表前后翻页，每次 7 天
   },
 
   /* ---------- 应用锁定 ---------- */
@@ -212,7 +213,7 @@ const App = {
       review: ['今日复习', '按遗忘曲线排的'],
       report: ['家长周报', '生成 → 转发微信'],
       note: ['课后反馈', '一条能直接发的微信'],
-      schedule: ['上课表', '本周谁什么时候来']
+      schedule: ['上课表', '按真实日期排课']
     };
     const [t, s] = titles[v] || titles.home;
     const backView = { review: 'home', report: 'stats', note: 'students' }[v];
@@ -228,7 +229,9 @@ const App = {
             </div>
           </div>
           <div class="acts">
-            ${['capture', 'review', 'report'].includes(v) ? '' : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>'}
+            ${v === 'schedule'
+              ? '<button class="btn ghost" onclick="App.openScheduleStudentPicker()">排课</button>'
+              : ['capture', 'review', 'report'].includes(v) ? '' : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>'}
           </div>
         </div>
         <div class="wrap">${body}</div>
@@ -292,8 +295,9 @@ const App = {
     }
 
     const recent = qs.slice(0, 4);
-    const todayWd = new Date().getDay();
-    const todayStu = this.state.students.filter(s => typeof s.lessonWeekday === 'number' && s.lessonWeekday === todayWd);
+    const today = new Date();
+    const todayWd = today.getDay();
+    const todayStu = this.state.students.filter(s => this._lessonEvents(s, 0).length > 0);
     const briefRows = todayStu.map(s => {
       const b = this._brief(s);
       const top = b.weak[0];
@@ -462,14 +466,79 @@ const App = {
   },
 
   /**
-   * 下次复习日期。
-   * 配了课表就排到下一次课——独立老师每周才见学生一两次，
-   * 按 1/3/7/15/30 天排，到期的学生根本不在场，那个排期点是废的。
-   * 没配课表才退回固定间隔。
+   * 排课模式：dates=按具体日期，weekly=每周固定，none=不固定。
+   * 老数据没有 lessonMode 时，根据 lessons / lessonWeekday 自动兼容。
+   */
+  _lessonMode(stu) {
+    if (!stu) return 'none';
+    if (['dates', 'weekly', 'none'].includes(stu.lessonMode)) return stu.lessonMode;
+    if (Array.isArray(stu.lessons) && stu.lessons.length) return 'dates';
+    return typeof stu.lessonWeekday === 'number' && stu.lessonWeekday >= 0 ? 'weekly' : 'none';
+  },
+
+  _normalizeLessons(lessons) {
+    const map = new Map();
+    (Array.isArray(lessons) ? lessons : []).forEach(item => {
+      const date = String(item?.date || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+      const [y, m, d] = date.split('-').map(Number);
+      const parsed = new Date(y, m - 1, d);
+      if (U.dateStr(parsed) !== date) return;
+      map.set(date, { date, time: String(item?.time || '') });
+    });
+    return [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
+  },
+
+  /** 返回 fromDate 起 days 天内的真实上课日；默认从今天开始，days=0 只返回当天 */
+  _lessonEvents(stu, days = 30, fromDate = null) {
+    if (!stu || this._lessonMode(stu) === 'none') return [];
+    const start = fromDate ? new Date(fromDate) : new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + days);
+    const startStr = U.dateStr(start);
+    const endStr = U.dateStr(end);
+    const out = [];
+
+    if (this._lessonMode(stu) === 'dates') {
+      this._normalizeLessons(stu.lessons).forEach(l => {
+        if (l.date >= startStr && l.date <= endStr) out.push({ ...l, source: '单次' });
+      });
+      return out.sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || a.date.localeCompare(b.date));
+    }
+
+    const wd = Number(stu.lessonWeekday);
+    if (!Number.isInteger(wd) || wd < 0) return [];
+    for (let i = 0; i <= days; i++) {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      if (d.getDay() === wd) out.push({ date: U.dateStr(d), time: stu.lessonTime || '', source: '每周' });
+    }
+    return out;
+  },
+
+  _scheduleText(stu) {
+    const mode = this._lessonMode(stu);
+    if (mode === 'weekly') return `每周${U.weekdayName(stu.lessonWeekday)}上课${stu.lessonTime ? ' ' + stu.lessonTime : ''}`;
+    const next = this._normalizeLessons(stu?.lessons).find(l => l.date > U.today());
+    if (next) return `下次 ${U.fmtDate(next.date)}${next.time ? ' ' + next.time : ''}`;
+    return mode === 'dates' ? '未排后续上课日' : '未设上课时间';
+  },
+
+  /**
+   * 下次复习日期：优先排到学生下一次真实上课日。
+   * 具体日期模式取未来第一个日期；每周固定模式取下一个星期几。
+   * 没有后续课表时才退回 1/3/7/15/30 天。
    */
   _nextReviewFor(stu, stage = 0) {
-    const wd = stu && typeof stu.lessonWeekday === 'number' ? stu.lessonWeekday : -1;
-    if (wd >= 0) return U.nextWeekday(wd);
+    const mode = this._lessonMode(stu);
+    if (mode === 'dates') {
+      const next = this._normalizeLessons(stu.lessons).find(l => l.date > U.today());
+      if (next) return next.date;
+    } else if (mode === 'weekly') {
+      const wd = Number(stu.lessonWeekday);
+      if (Number.isInteger(wd) && wd >= 0) return U.nextWeekday(wd);
+    }
     return U.addDays(REVIEW_GAPS[Math.min(stage, REVIEW_GAPS.length - 1)]);
   },
 
@@ -1066,8 +1135,8 @@ const App = {
 
   /* ---------- 上课表 ---------- */
   /**
-   * 一周课表：按周一到周日排，同一天里按上课时间排序。
-   * 时间没填的排最后并标出来，不挡其它人的课。
+   * 按真实日期显示上课表，每次翻 7 天。
+   * 具体日期和每周固定两种模式都汇入同一条时间线，临时加课无需改整个星期模板。
    */
   viewSchedule() {
     const st = this.state;
@@ -1075,37 +1144,42 @@ const App = {
       return `<div class="empty"><div class="big">▦</div><p>先添加学生，再给他们排上课时间</p><button class="btn primary" onclick="App.openStudentForm()">添加学生</button></div>`;
     }
 
-    const today = new Date();
-    const todayWd = today.getDay();
-    const monday = new Date(today);
-    monday.setDate(today.getDate() - ((todayWd + 6) % 7));   // 本周一
-    const labels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    const wds = [1, 2, 3, 4, 5, 6, 0];
-
-    const byDay = wds.map((wd, i) => {
-      const date = new Date(monday);
-      date.setDate(monday.getDate() + i);
-      const list = st.students
-        .filter(s => typeof s.lessonWeekday === 'number' && s.lessonWeekday === wd)
-        .sort((a, b) => {
-          const at = a.lessonTime || '99:99';
-          const bt = b.lessonTime || '99:99';
-          return at.localeCompare(bt) || a.name.localeCompare(b.name, 'zh');
-        });
-      return { wd, label: labels[i], date, isToday: wd === todayWd, list };
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() + st.scheduleOffset * 7);
+    const todayStr = U.today();
+    const labels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const byDay = Array.from({ length: 7 }, (_, i) => {
+      const date = new Date(start);
+      date.setDate(start.getDate() + i);
+      const dateStr = U.dateStr(date);
+      const list = [];
+      st.students.forEach(s => {
+        this._lessonEvents(s, 0, date)
+          .filter(e => e.date === dateStr)
+          .forEach(e => list.push({ stu: s, ...e }));
+      });
+      list.sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || a.stu.name.localeCompare(b.stu.name, 'zh'));
+      return { date, dateStr, label: labels[date.getDay()], isToday: dateStr === todayStr, list };
     });
 
-    const unscheduled = st.students.filter(s => typeof s.lessonWeekday !== 'number' || s.lessonWeekday < 0);
+    const unscheduled = st.students.filter(s => !this._lessonEvents(s, 365).length);
     const total = st.students.length - unscheduled.length;
-    const todayCount = (byDay.find(d => d.isToday)?.list || []).length;
+    const todayCount = st.students.filter(s => this._lessonEvents(s, 0).length).length;
+    const rangeText = `${start.getMonth() + 1}/${start.getDate()} – ${byDay[6].date.getMonth() + 1}/${byDay[6].date.getDate()}`;
 
     return `
       <div class="schedule-sum">
         <div><b>${total}</b><span>人已排课</span></div>
-        <div><b>${unscheduled.length}</b><span>人未排课</span></div>
+        <div><b>${unscheduled.length}</b><span>人未排后续课</span></div>
         <div><b>${todayCount}</b><span>今天要来</span></div>
       </div>
-      <p style="font-size:12px;color:var(--sub);margin:0 0 12px;line-height:1.6">点学生直接进详情。显示「时间未定」的，去学生资料里补一个上课时间就会自动排好。</p>
+      <div class="schedule-tools">
+        <button class="btn ghost" onclick="App.shiftSchedule(-1)">‹ 前 7 天</button>
+        <b>${rangeText}</b>
+        <button class="btn ghost" onclick="App.shiftSchedule(1)">后 7 天 ›</button>
+      </div>
+      <p style="font-size:12px;color:var(--sub);margin:0 0 12px;line-height:1.6">按真实日期排课，临时加课、调课都可以。点学生进详情；「每周固定」只是可选的排课模板。</p>
 
       ${byDay.map(day => `
         <div class="daycard ${day.isToday ? 'today' : ''}">
@@ -1113,13 +1187,15 @@ const App = {
             <b>${day.label}</b>
             <span>${day.date.getMonth() + 1}/${day.date.getDate()}</span>
             ${day.isToday ? '<span class="tag ok">今天</span>' : ''}
+            <span class="src-tag">${day.list.length ? `${day.list.length} 人` : '无课'}</span>
           </div>
-          ${day.list.length ? day.list.map(s => {
+          ${day.list.length ? day.list.map(e => {
+            const s = e.stu;
             const b = this._brief(s);
             return `<div class="lessonrow" onclick="App.viewStudent('${s.id}')">
-              <div class="ltime">${s.lessonTime ? U.esc(s.lessonTime) : '<span style="color:var(--sub);font-size:12px">时间未定</span>'}</div>
+              <div class="ltime">${e.time ? U.esc(e.time) : '<span style="color:var(--sub);font-size:12px">时间未定</span>'}</div>
               <div class="lmain">
-                <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span></div>
+                <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span><em class="src-tag">${e.source}</em></div>
                 <div class="lsub">${b.due.length ? `今天复习 ${b.due.length} 道` : '今天没有到期题'}</div>
               </div>
               <div class="arrow">›</div>
@@ -1128,18 +1204,37 @@ const App = {
         </div>`).join('')}
 
       ${unscheduled.length ? `
-        <div class="section-t">还没排课 · ${unscheduled.length} 人</div>
+        <div class="section-t">还没排后续课 · ${unscheduled.length} 人</div>
         <div class="card">${unscheduled.map(s => `
           <div class="row" onclick="App.openStudentForm('${s.id}')">
             <div class="avatar">${U.esc(s.name.slice(-2))}</div>
-            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · 点一下排上课时间</div></div>
+            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · 点一下添加上课日</div></div>
             <div class="arrow">›</div>
           </div>`).join('')}</div>` : ''}
     `;
   },
 
+  shiftSchedule(delta) {
+    this.state.scheduleOffset += Number(delta) || 0;
+    this.render();
+  },
+
+  openScheduleStudentPicker() {
+    this.modal(`
+      <h3>给学生排课</h3>
+      <p class="sheet-sub">选择学生后，按具体日期添加上课日</p>
+      <div class="card">${this.state.students.map(s => `
+        <div class="row" onclick="App.openStudentForm('${s.id}')">
+          <div class="avatar">${U.esc(s.name.slice(-2))}</div>
+          <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · ${U.esc(this._scheduleText(s))}</div></div>
+          <div class="arrow">›</div>
+        </div>`).join('')}</div>`);
+  },
+
   openStudentForm(id) {
     const s = id ? this.state.students.find(x => x.id === id) : null;
+    const mode = s ? this._lessonMode(s) : 'dates';
+    this._draftLessons = this._normalizeLessons(s?.lessons);
     this.modal(`
       <h3>${s ? '编辑学生' : '添加学生'}</h3>
       <p class="sheet-sub">年级决定 AI 的候选考点范围，填准</p>
@@ -1148,37 +1243,102 @@ const App = {
         <optgroup label="初中">${GRADES_JUNIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
         <optgroup label="高中">${GRADES_SENIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
       </select></div>
-      <div class="field"><label>每周哪天上课</label><select class="input" id="f-weekday">
-        <option value="-1" ${s?.lessonWeekday == null || s.lessonWeekday < 0 ? 'selected' : ''}>不固定</option>
-        ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${s?.lessonWeekday === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
+      <div class="field"><label>排课方式</label><select class="input" id="f-lessonmode" onchange="App.toggleLessonMode()">
+        <option value="dates" ${mode === 'dates' ? 'selected' : ''}>按具体日期（推荐）</option>
+        <option value="weekly" ${mode === 'weekly' ? 'selected' : ''}>每周固定一天</option>
+        <option value="none" ${mode === 'none' ? 'selected' : ''}>暂不固定</option>
       </select>
-      <p style="font-size:12px;color:var(--sub);margin:6px 0 0;line-height:1.55">填了以后，他的错题会直接排到下一次课复习，不再按 1/3/7/15/30 天走</p></div>
-      <div class="field"><label>上课时间（可不填）</label><input class="input" type="time" id="f-lessontime" value="${U.esc(s?.lessonTime || '')}"></div>
-      <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="周五晚课 / 基础较弱"></div>
+      <p style="font-size:12px;color:var(--sub);margin:6px 0 0;line-height:1.55">有不固定上课日就选「按具体日期」。错题会排到下一次真实上课日，不再假设每周同一天。</p></div>
+
+      <div id="f-datesbox" style="display:${mode === 'dates' ? 'block' : 'none'}">
+        <div class="field"><label>已添加上课日</label><div id="draftLessonList"></div></div>
+        <div class="lessonadd">
+          <input class="input" type="date" id="f-lessondate" aria-label="上课日期">
+          <input class="input" type="time" id="f-lessondatetime" aria-label="上课时间">
+          <button class="btn primary" onclick="App.addDraftLesson()">添加</button>
+        </div>
+      </div>
+
+      <div id="f-weeklybox" style="display:${mode === 'weekly' ? 'block' : 'none'}">
+        <div class="field"><label>每周哪天上课</label><select class="input" id="f-weekday">
+          <option value="-1" ${s?.lessonWeekday == null || s.lessonWeekday < 0 ? 'selected' : ''}>请选择</option>
+          ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${s?.lessonWeekday === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
+        </select></div>
+        <div class="field"><label>上课时间（可不填）</label><input class="input" type="time" id="f-lessontime" value="${U.esc(s?.lessonTime || '')}"></div>
+      </div>
+
+      <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="基础较弱 / 每次 90 分钟"></div>
       <div style="display:flex;gap:10px;margin-top:18px">
         ${s ? `<button class="btn danger" onclick="App.delStudent('${s.id}')">删除</button>` : ''}
         <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
         <button class="btn primary" style="flex:1" onclick="App.saveStudent('${s?.id || ''}')">保存</button>
       </div>`);
+    this.renderDraftLessons();
+  },
+
+  toggleLessonMode() {
+    const mode = document.getElementById('f-lessonmode')?.value || 'none';
+    const datesBox = document.getElementById('f-datesbox');
+    const weeklyBox = document.getElementById('f-weeklybox');
+    if (datesBox) datesBox.style.display = mode === 'dates' ? 'block' : 'none';
+    if (weeklyBox) weeklyBox.style.display = mode === 'weekly' ? 'block' : 'none';
+  },
+
+  renderDraftLessons() {
+    const box = document.getElementById('draftLessonList');
+    if (!box) return;
+    box.innerHTML = this._draftLessons.length ? this._draftLessons.map((l, i) => `
+      <div class="lessondraft">
+        <b>${U.fmtDate(l.date)}</b><span>${l.time ? U.esc(l.time) : '时间未定'}</span>
+        <button class="btn ghost" onclick="App.removeDraftLesson(${i})">删除</button>
+      </div>`).join('') : '<div class="dayempty">还没有具体上课日，先在下面添加</div>';
+  },
+
+  addDraftLesson() {
+    const date = document.getElementById('f-lessondate')?.value || '';
+    const time = document.getElementById('f-lessondatetime')?.value || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { U.toast('先选上课日期', 'err'); return; }
+    this._draftLessons = this._normalizeLessons([...this._draftLessons, { date, time }]);
+    this.renderDraftLessons();
+    const dateEl = document.getElementById('f-lessondate');
+    if (dateEl) dateEl.value = '';
+  },
+
+  removeDraftLesson(index) {
+    this._draftLessons = this._draftLessons.filter((_, i) => i !== index);
+    this.renderDraftLessons();
   },
 
   async saveStudent(id) {
     const name = document.getElementById('f-name').value.trim();
     const grade = document.getElementById('f-grade').value;
     const note = document.getElementById('f-note').value.trim();
+    const lessonMode = document.getElementById('f-lessonmode')?.value || 'none';
     const wdEl = document.getElementById('f-weekday');
-    const lessonWeekday = wdEl ? Number(wdEl.value) : -1;
+    const lessonWeekday = lessonMode === 'weekly' && wdEl ? Number(wdEl.value) : -1;
     const timeEl = document.getElementById('f-lessontime');
-    const lessonTime = timeEl ? timeEl.value : '';
+    const lessonTime = lessonMode === 'weekly' && timeEl ? timeEl.value : '';
+    const lessons = this._normalizeLessons(this._draftLessons);
     if (!name) { U.toast('姓名不能空', 'err'); return; }
-    const obj = id
-      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note, lessonWeekday, lessonTime })
-      : { id: U.uid('s'), name, grade, note, lessonWeekday, lessonTime, subject: '数学', createdAt: Date.now() };
-    await DB.put('students', obj);
-    // 课表变了，之前按旧课表排的题也要一起重排，不然一半按旧日子一半按新日子
+    if (lessonMode === 'weekly' && lessonWeekday < 0) { U.toast('选择每周上课日', 'err'); return; }
+    if (lessonMode === 'dates' && !lessons.length) { U.toast('至少添加一个上课日期，或改选「暂不固定」', 'err'); return; }
+
     const old = id ? this.state.students.find(s => s.id === id) : null;
+    const obj = id
+      ? Object.assign({}, old, { name, grade, note, lessonMode, lessonWeekday, lessonTime, lessons })
+      : { id: U.uid('s'), name, grade, note, lessonMode, lessonWeekday, lessonTime, lessons, subject: '数学', createdAt: Date.now() };
+    const scheduleKey = x => JSON.stringify({
+      mode: this._lessonMode(x),
+      weekday: x.lessonWeekday,
+      time: x.lessonTime || '',
+      lessons: this._normalizeLessons(x.lessons)
+    });
+    const scheduleChanged = old && scheduleKey(old) !== scheduleKey(obj);
+    await DB.put('students', obj);
+
+    // 课表变了，之前按旧课表排的题也要一起重排，不然一半按旧日子一半按新日子
     let rescheduled = 0;
-    if (old && old.lessonWeekday !== obj.lessonWeekday) {
+    if (scheduleChanged) {
       const qs = await DB.all('questions');
       for (const q of qs) {
         if (q.studentId !== obj.id || q.status === 'mastered') continue;
@@ -1231,8 +1391,7 @@ const App = {
             <div class="bc-h">
               <div>
                 <b>今天该复习 ${b.due.length} 道</b>
-                <span class="bc-when">${typeof s.lessonWeekday === 'number' && s.lessonWeekday >= 0
-                  ? `每周${U.weekdayName(s.lessonWeekday)}上课` : '未设上课时间'}</span>
+                <span class="bc-when">${U.esc(this._scheduleText(s))}</span>
               </div>
               ${b.due.length ? `<button class="btn primary" style="padding:7px 14px;font-size:13px" onclick="App.reviewFor('${s.id}')">开始复习</button>` : ''}
             </div>
@@ -2309,7 +2468,7 @@ const App = {
         <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
       </div>
 
-      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.9 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v1.1 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
   /** 查手机该访问的局域网地址。线上版没有这个接口，会走 catch */
@@ -2653,7 +2812,8 @@ const App = {
     const out = { toWrite: [], added: 0, updated: 0, kept: 0 };
     const KEEP = [
       'image', 'paperId', 'fullImage', 'stem', 'stemFull', 'answer', 'solution',
-      'difficulty', 'reason', 'note', 'kpId', 'kpName', 'chapter', 'lessonWeekday'
+      'difficulty', 'reason', 'note', 'kpId', 'kpName', 'chapter',
+      'lessonMode', 'lessonWeekday', 'lessonTime', 'lessons'
     ];
     (incomingList || []).forEach(raw => {
       if (!raw || !raw.id) return;
@@ -2827,13 +2987,3 @@ document.addEventListener('DOMContentLoaded', () => {
   if (typeof Lock !== 'undefined' && Lock.isEnabled()) App.showLockScreen();
   else App.init();
 });
-
-/**
- * 离线支持：断网也能打开、也能继续录题复习（数据本来就在本地）。
- * 只在 https 下注册——本地 http 开发时不注册，改完代码刷新就能看到，不会被缓存挡住。
- */
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch(() => { /* 注册失败不影响使用 */ });
-  });
-}
