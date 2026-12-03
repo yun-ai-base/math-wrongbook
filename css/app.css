@@ -366,6 +366,7 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
   .cbox { width: 22px; height: 22px; }
   .tabbar button { padding: 7px 0; }
   .lessonadd { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .lessonadd #f-lessondate { grid-column: 1 / -1; }
   .lessonadd .btn { grid-column: 1 / -1; }
 }
 
@@ -503,7 +504,7 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 }
 .lessonrow:last-child { border-bottom: none; }
 .lessonrow:active { background: var(--bg); }
-.ltime { width: 58px; flex: none; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ltime { width: 100px; flex: none; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lmain { flex: 1; min-width: 0; }
 .lname { font-size: 14px; font-weight: 500; }
 .lname span { font-size: 12px; font-weight: 400; color: var(--sub); margin-left: 7px; }
@@ -515,12 +516,16 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
   margin-bottom: 10px;
 }
 .schedule-tools b { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.schedule-tools .range-jump { cursor: pointer; color: var(--primary); }
 .src-tag {
   display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 999px;
   background: var(--bg); color: var(--sub); font-size: 11px; font-style: normal; font-weight: 400;
 }
 .dayhead .src-tag { margin-left: auto; }
-.lessonadd { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr) auto; gap: 7px; }
+.timerange { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 7px; }
+.timerange .input, .lessonadd .input { min-width: 0; }
+.timerange span { color: var(--sub); font-size: 12px; }
+.lessonadd { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr) minmax(0, .85fr) auto; gap: 7px; }
 .lessondraft {
   display: flex; align-items: center; gap: 9px; padding: 9px 10px;
   border: 1px solid var(--line); border-radius: 10px; margin-bottom: 7px; background: var(--bg);

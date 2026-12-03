@@ -1,5 +1,5 @@
 /**
- * 错题系统 · 数学版 v1.1（深圳 · 北师大初中 + 人教A高中）
+ * 错题系统 · 数学版 v1.2（深圳 · 北师大初中 + 人教A高中）
  * 纯前端 + IndexedDB，数据全部留在本机
  */
 const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
@@ -484,9 +484,18 @@ const App = {
       const [y, m, d] = date.split('-').map(Number);
       const parsed = new Date(y, m - 1, d);
       if (U.dateStr(parsed) !== date) return;
-      map.set(date, { date, time: String(item?.time || '') });
+      const startTime = String(item?.startTime || item?.time || '');
+      const endTime = String(item?.endTime || '');
+      map.set(date, { date, startTime, endTime, time: startTime });
     });
     return [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
+  },
+
+  _timeRange(start, end) {
+    if (start && end) return `${start}–${end}`;
+    if (start) return start;
+    if (end) return `结束 ${end}`;
+    return '时间未定';
   },
 
   /** 返回 fromDate 起 days 天内的真实上课日；默认从今天开始，days=0 只返回当天 */
@@ -504,7 +513,7 @@ const App = {
       this._normalizeLessons(stu.lessons).forEach(l => {
         if (l.date >= startStr && l.date <= endStr) out.push({ ...l, source: '单次' });
       });
-      return out.sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || a.date.localeCompare(b.date));
+      return out.sort((a, b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99') || a.date.localeCompare(b.date));
     }
 
     const wd = Number(stu.lessonWeekday);
@@ -512,7 +521,13 @@ const App = {
     for (let i = 0; i <= days; i++) {
       const d = new Date(start);
       d.setDate(start.getDate() + i);
-      if (d.getDay() === wd) out.push({ date: U.dateStr(d), time: stu.lessonTime || '', source: '每周' });
+      if (d.getDay() === wd) out.push({
+        date: U.dateStr(d),
+        startTime: stu.lessonTime || '',
+        endTime: stu.lessonEndTime || '',
+        time: stu.lessonTime || '',
+        source: '每周'
+      });
     }
     return out;
   },
@@ -524,11 +539,27 @@ const App = {
     return false;
   },
 
+  /** 到某一天为止，这个学生有几道题该复习（含逾期没做的）。课表上每节课显示的是这一天的数 */
+  _dueOn(stu, dateStr) {
+    return this.state.questions.filter(q =>
+      q.studentId === stu.id && q.status !== 'mastered' && (q.nextReview || '') <= dateStr
+    ).length;
+  },
+
+  _dueLine(n, isToday) {
+    if (!n) return '没有到期的复习题';
+    return isToday ? `今天到期 ${n} 道` : `当天到期 ${n} 道`;
+  },
+
   _scheduleText(stu) {
     const mode = this._lessonMode(stu);
-    if (mode === 'weekly') return `每周${U.weekdayName(stu.lessonWeekday)}上课${stu.lessonTime ? ' ' + stu.lessonTime : ''}`;
+    if (mode === 'weekly') {
+      const wd = Number(stu.lessonWeekday);
+      if (!Number.isInteger(wd) || wd < 0) return '未设上课时间';
+      return `每周${U.weekdayName(wd)}上课 ${this._timeRange(stu.lessonTime, stu.lessonEndTime)}`;
+    }
     const next = this._normalizeLessons(stu?.lessons).find(l => l.date > U.today());
-    if (next) return `下次 ${U.fmtDate(next.date)}${next.time ? ' ' + next.time : ''}`;
+    if (next) return `下次 ${U.fmtDate(next.date)} ${this._timeRange(next.startTime, next.endTime)}`;
     return mode === 'dates' ? '未排后续上课日' : '未设上课时间';
   },
 
@@ -1162,11 +1193,12 @@ const App = {
       const dateStr = U.dateStr(date);
       const list = [];
       st.students.forEach(s => {
-        this._lessonEvents(s, 0, date)
-          .filter(e => e.date === dateStr)
-          .forEach(e => list.push({ stu: s, ...e }));
+        const events = this._lessonEvents(s, 0, date).filter(e => e.date === dateStr);
+        if (!events.length) return;
+        const due = this._dueOn(s, dateStr);
+        events.forEach(e => list.push({ stu: s, due, ...e }));
       });
-      list.sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || a.stu.name.localeCompare(b.stu.name, 'zh'));
+      list.sort((a, b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99') || a.stu.name.localeCompare(b.stu.name, 'zh'));
       return { date, dateStr, label: labels[date.getDay()], isToday: dateStr === todayStr, list };
     });
 
@@ -1183,7 +1215,7 @@ const App = {
       </div>
       <div class="schedule-tools">
         <button class="btn ghost" onclick="App.shiftSchedule(-1)">‹ 前 7 天</button>
-        <b>${rangeText}</b>
+        <b class="range-jump" onclick="App.shiftSchedule(${-st.scheduleOffset})" title="点一下回到本周">${rangeText}${st.scheduleOffset ? ' · 回本周' : ''}</b>
         <button class="btn ghost" onclick="App.shiftSchedule(1)">后 7 天 ›</button>
       </div>
       <p style="font-size:12px;color:var(--sub);margin:0 0 12px;line-height:1.6">按真实日期排课，临时加课、调课都可以。点学生进详情；「每周固定」只是可选的排课模板。</p>
@@ -1198,12 +1230,11 @@ const App = {
           </div>
           ${day.list.length ? day.list.map(e => {
             const s = e.stu;
-            const b = this._brief(s);
             return `<div class="lessonrow" onclick="App.viewStudent('${s.id}')">
-              <div class="ltime">${e.time ? U.esc(e.time) : '<span style="color:var(--sub);font-size:12px">时间未定</span>'}</div>
+              <div class="ltime">${U.esc(this._timeRange(e.startTime, e.endTime))}</div>
               <div class="lmain">
                 <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span><em class="src-tag">${e.source}</em></div>
-                <div class="lsub">${b.due.length ? `今天复习 ${b.due.length} 道` : '今天没有到期题'}</div>
+                <div class="lsub">${this._dueLine(e.due, day.isToday)}</div>
               </div>
               <div class="arrow">›</div>
             </div>`;
@@ -1215,7 +1246,7 @@ const App = {
         <div class="card">${unscheduled.map(s => `
           <div class="row" onclick="App.openStudentForm('${s.id}')">
             <div class="avatar">${U.esc(s.name.slice(-2))}</div>
-            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · 点一下添加上课日</div></div>
+            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · ${this._lessonEvents(s, 0).length ? '今天有课，之后没排' : '点一下添加上课日'}</div></div>
             <div class="arrow">›</div>
           </div>`).join('')}</div>` : ''}
     `;
@@ -1261,7 +1292,8 @@ const App = {
         <div class="field"><label>已添加上课日</label><div id="draftLessonList"></div></div>
         <div class="lessonadd">
           <input class="input" type="date" id="f-lessondate" aria-label="上课日期">
-          <input class="input" type="time" id="f-lessondatetime" aria-label="上课时间">
+          <input class="input" type="time" id="f-lessonstart" aria-label="开始时间">
+          <input class="input" type="time" id="f-lessonend" aria-label="结束时间">
           <button class="btn primary" onclick="App.addDraftLesson()">添加</button>
         </div>
       </div>
@@ -1269,9 +1301,13 @@ const App = {
       <div id="f-weeklybox" style="display:${mode === 'weekly' ? 'block' : 'none'}">
         <div class="field"><label>每周哪天上课</label><select class="input" id="f-weekday">
           <option value="-1" ${s?.lessonWeekday == null || s.lessonWeekday < 0 ? 'selected' : ''}>请选择</option>
-          ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${s?.lessonWeekday === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
+          ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${Number(s?.lessonWeekday) === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
         </select></div>
-        <div class="field"><label>上课时间（可不填）</label><input class="input" type="time" id="f-lessontime" value="${U.esc(s?.lessonTime || '')}"></div>
+        <div class="field"><label>上课时间（可不填）</label><div class="timerange">
+          <input class="input" type="time" id="f-lessontime" value="${U.esc(s?.lessonTime || '')}" aria-label="开始时间">
+          <span>至</span>
+          <input class="input" type="time" id="f-lessonendtime" value="${U.esc(s?.lessonEndTime || '')}" aria-label="结束时间">
+        </div></div>
       </div>
 
       <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="基础较弱 / 每次 90 分钟"></div>
@@ -1296,19 +1332,25 @@ const App = {
     if (!box) return;
     box.innerHTML = this._draftLessons.length ? this._draftLessons.map((l, i) => `
       <div class="lessondraft">
-        <b>${U.fmtDate(l.date)}</b><span>${l.time ? U.esc(l.time) : '时间未定'}</span>
+        <b>${U.fmtDate(l.date)}</b><span>${U.esc(this._timeRange(l.startTime, l.endTime))}</span>
         <button class="btn ghost" onclick="App.removeDraftLesson(${i})">删除</button>
       </div>`).join('') : '<div class="dayempty">还没有具体上课日，先在下面添加</div>';
   },
 
   addDraftLesson() {
     const date = document.getElementById('f-lessondate')?.value || '';
-    const time = document.getElementById('f-lessondatetime')?.value || '';
+    const startTime = document.getElementById('f-lessonstart')?.value || '';
+    const endTime = document.getElementById('f-lessonend')?.value || '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { U.toast('先选上课日期', 'err'); return; }
-    this._draftLessons = this._normalizeLessons([...this._draftLessons, { date, time }]);
+    if (startTime && endTime && endTime <= startTime) { U.toast('结束时间要晚于开始时间', 'err'); return; }
+    const replaced = this._draftLessons.some(l => l.date === date);
+    this._draftLessons = this._normalizeLessons([...this._draftLessons, { date, startTime, endTime }]);
     this.renderDraftLessons();
-    const dateEl = document.getElementById('f-lessondate');
-    if (dateEl) dateEl.value = '';
+    if (replaced) U.toast('这天原来就有一节课，已换成新的时间');
+    ['f-lessondate', 'f-lessonstart', 'f-lessonend'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
   },
 
   removeDraftLesson(index) {
@@ -1324,19 +1366,25 @@ const App = {
     const wdEl = document.getElementById('f-weekday');
     const lessonWeekday = lessonMode === 'weekly' && wdEl ? Number(wdEl.value) : -1;
     const timeEl = document.getElementById('f-lessontime');
+    const endTimeEl = document.getElementById('f-lessonendtime');
     const lessonTime = lessonMode === 'weekly' && timeEl ? timeEl.value : '';
+    const lessonEndTime = lessonMode === 'weekly' && endTimeEl ? endTimeEl.value : '';
     const lessons = this._normalizeLessons(this._draftLessons);
     if (!name) { U.toast('姓名不能空', 'err'); return; }
     if (lessonMode === 'weekly' && lessonWeekday < 0) { U.toast('选择每周上课日', 'err'); return; }
+    if (lessonTime && lessonEndTime && lessonEndTime <= lessonTime) { U.toast('结束时间要晚于开始时间', 'err'); return; }
+    const badLesson = lessons.find(l => l.startTime && l.endTime && l.endTime <= l.startTime);
+    if (badLesson) { U.toast(`${U.fmtDate(badLesson.date)} 的结束时间要晚于开始时间`, 'err'); return; }
 
     const old = id ? this.state.students.find(s => s.id === id) : null;
     const obj = id
-      ? Object.assign({}, old, { name, grade, note, lessonMode, lessonWeekday, lessonTime, lessons })
-      : { id: U.uid('s'), name, grade, note, lessonMode, lessonWeekday, lessonTime, lessons, subject: '数学', createdAt: Date.now() };
+      ? Object.assign({}, old, { name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons })
+      : { id: U.uid('s'), name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons, subject: '数学', createdAt: Date.now() };
     const scheduleKey = x => JSON.stringify({
       mode: this._lessonMode(x),
       weekday: x.lessonWeekday,
       time: x.lessonTime || '',
+      endTime: x.lessonEndTime || '',
       lessons: this._normalizeLessons(x.lessons)
     });
     const scheduleChanged = old && scheduleKey(old) !== scheduleKey(obj);
@@ -2474,7 +2522,7 @@ const App = {
         <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
       </div>
 
-      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v1.1 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v1.2 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
   /** 查手机该访问的局域网地址。线上版没有这个接口，会走 catch */
@@ -2819,7 +2867,7 @@ const App = {
     const KEEP = [
       'image', 'paperId', 'fullImage', 'stem', 'stemFull', 'answer', 'solution',
       'difficulty', 'reason', 'note', 'kpId', 'kpName', 'chapter',
-      'lessonMode', 'lessonWeekday', 'lessonTime', 'lessons'
+      'lessonMode', 'lessonWeekday', 'lessonTime', 'lessonEndTime', 'lessons'
     ];
     (incomingList || []).forEach(raw => {
       if (!raw || !raw.id) return;
