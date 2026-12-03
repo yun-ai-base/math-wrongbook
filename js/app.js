@@ -1,5 +1,5 @@
 /**
- * 错题系统 · 数学版 v1.2（深圳 · 北师大初中 + 人教A高中）
+ * 错题系统 · 数学版 v1.3（深圳 · 北师大初中 + 人教A高中）
  * 纯前端 + IndexedDB，数据全部留在本机
  */
 const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
@@ -28,6 +28,7 @@ const App = {
     paperCount: 10,          // 一键组卷默认题量
     captureStudentId: '',    // 拍照前指定的学生：决定 AI 只喂哪个年级的考点
     scheduleOffset: 0,       // 上课表前后翻页，每次 7 天
+    scheduleDay: 0,          // 课表当前选中的是窗口里第几天（0=今天）
   },
 
   /* ---------- 应用锁定 ---------- */
@@ -115,6 +116,8 @@ const App = {
   /* ---------- 启动 ---------- */
   async init() {
     await DB.open();
+    // 数据只在这台机器上，先申请持久化，尽量别让浏览器在空间紧张时回收 IndexedDB
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await this.migrateKP();
     await this.reload();
     try { this.state.cleanPrint = localStorage.getItem('print_clean') !== '0'; } catch (e) { /* 隐私模式读不到就用默认值 */ }
@@ -278,6 +281,39 @@ const App = {
     return { due, pend, weak, lastReview, lastAdd, repeated: weak.filter(w => w.count >= 2) };
   },
 
+  /** 距离上次备份多少天；从没备份过返回 null */
+  _backupDays() {
+    try {
+      const at = Number(localStorage.getItem('backup_at') || 0);
+      if (!at) return null;
+      return Math.floor((Date.now() - at) / 86400000);
+    } catch (e) { return null; }
+  },
+
+  /** 首页顶部的备份提醒。没数据时不打扰，7 天内备份过也不出现 */
+  _backupBanner() {
+    if (!this.state.students.length || !this.state.questions.length) return '';
+    try {
+      if (Date.now() < Number(localStorage.getItem('backup_snooze_until') || 0)) return '';
+    } catch (e) { return ''; }
+    const days = this._backupDays();
+    if (days !== null && days < 7) return '';
+    const title = days === null ? '还没备份过' : `已经 ${days} 天没备份了`;
+    return `<div class="backupbar" onclick="App.go('settings')">
+      <div class="bb-text"><b>${title}</b><span>数据只在这台浏览器里，清缓存就没了</span></div>
+      <div class="bb-act">
+        <button class="btn ghost" onclick="event.stopPropagation();App.snoozeBackup()">3 天后再提醒</button>
+        <span class="bb-go">去备份 ›</span>
+      </div>
+    </div>`;
+  },
+
+  snoozeBackup() {
+    try { localStorage.setItem('backup_snooze_until', String(Date.now() + 3 * 86400000)); } catch (e) { /* 隐私模式就让它一直提醒 */ }
+    U.toast('3 天后再提醒');
+    this.render();
+  },
+
   viewHome() {
     const qs = this.state.questions;
     const month = U.today().slice(0, 7);
@@ -297,21 +333,26 @@ const App = {
     const recent = qs.slice(0, 4);
     const today = new Date();
     const todayWd = today.getDay();
-    const todayStu = this.state.students.filter(s => this._lessonEvents(s, 0).length > 0);
+    const todayStu = this.state.students.filter(s => this._lessonEvents(s, 0).some(e => !e.skipped));
     const briefRows = todayStu.map(s => {
       const b = this._brief(s);
+      const ev = this._lessonEvents(s, 0).find(e => !e.skipped);
       const top = b.weak[0];
+      const left = this._lessonLeft(s);
+      const leftTxt = left !== null && left <= 2 ? ` · <span class="lowlesson">${this._lessonLeftText(s)}</span>` : '';
       return `<div class="row" onclick="App.viewStudent('${s.id}')">
         <div class="avatar">${U.esc(s.name.slice(-2))}</div>
         <div class="main">
-          <div class="t">${U.esc(s.name)}</div>
-          <div class="s">复习 ${b.due.length} 道${top ? ' · 最弱 ' + U.esc(top.name) : ' · 暂无弱项'}</div>
+          <div class="t">${U.esc(s.name)}<em class="when">${ev ? U.esc(this._timeRange(ev.startTime, ev.endTime)) : ''}</em></div>
+          <div class="s">复习 ${b.due.length} 道${top ? ' · 最弱 ' + U.esc(top.name) : ' · 暂无弱项'}${leftTxt}</div>
         </div>
         <div class="arrow">›</div>
       </div>`;
     }).join('');
 
     return `
+      ${this._backupBanner()}
+
       ${todayStu.length ? `
       <div class="section-t">今天要见 · 周${U.weekdayName(todayWd)}</div>
       <div class="card" style="margin-bottom:12px">${briefRows}</div>` : ''}
@@ -511,7 +552,9 @@ const App = {
 
     if (this._lessonMode(stu) === 'dates') {
       this._normalizeLessons(stu.lessons).forEach(l => {
-        if (l.date >= startStr && l.date <= endStr) out.push({ ...l, source: '单次' });
+        if (l.date < startStr || l.date > endStr) return;
+        const mark = this._lessonMark(stu, l.date);
+        out.push({ ...l, source: '单次', mark, skipped: mark === 'skip' });
       });
       return out.sort((a, b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99') || a.date.localeCompare(b.date));
     }
@@ -521,12 +564,17 @@ const App = {
     for (let i = 0; i <= days; i++) {
       const d = new Date(start);
       d.setDate(start.getDate() + i);
-      if (d.getDay() === wd) out.push({
-        date: U.dateStr(d),
+      if (d.getDay() !== wd) continue;
+      const dateStr = U.dateStr(d);
+      const mark = this._lessonMark(stu, dateStr);
+      out.push({
+        date: dateStr,
         startTime: stu.lessonTime || '',
         endTime: stu.lessonEndTime || '',
         time: stu.lessonTime || '',
-        source: '每周'
+        source: '每周',
+        mark,
+        skipped: mark === 'skip'
       });
     }
     return out;
@@ -534,8 +582,13 @@ const App = {
 
   _hasFutureLesson(stu) {
     const mode = this._lessonMode(stu);
-    if (mode === 'weekly') return Number.isInteger(Number(stu.lessonWeekday)) && Number(stu.lessonWeekday) >= 0;
-    if (mode === 'dates') return this._normalizeLessons(stu?.lessons).some(l => l.date > U.today());
+    if (mode === 'weekly') {
+      const wd = stu?.lessonWeekday;
+      return wd != null && wd !== '' && Number.isInteger(Number(wd)) && Number(wd) >= 0;
+    }
+    if (mode === 'dates') {
+      return this._normalizeLessons(stu?.lessons).some(l => l.date > U.today() && this._lessonMark(stu, l.date) !== 'skip');
+    }
     return false;
   },
 
@@ -545,6 +598,63 @@ const App = {
       q.studentId === stu.id && q.status !== 'mastered' && (q.nextReview || '') <= dateStr
     ).length;
   },
+
+  /** 某天这节课的考勤：done 已上 / skip 请假 / '' 还没处理 */
+  _lessonMark(stu, date) {
+    const m = stu && stu.lessonMarks;
+    return m && typeof m === 'object' ? (m[date] || '') : '';
+  },
+
+  /** 课时余量。没设总课时返回 null，调用方据此决定要不要显示 */
+  _lessonLeft(stu) {
+    const total = Number(stu?.lessonTotal) || 0;
+    if (total <= 0) return null;
+    const used = Math.max(0, Number(stu?.lessonUsed) || 0);
+    return total - used;
+  },
+
+  _lessonLeftText(stu) {
+    const left = this._lessonLeft(stu);
+    if (left === null) return '';
+    if (left > 0) return `剩 ${left} 次`;
+    if (left === 0) return '课时用完';
+    return `超 ${-left} 次`;
+  },
+
+  /** 课时扣减/请假：同一节课再点一次就是取消。已上的次数按 lessonUsed 走，marks 只负责状态显示 */
+  async markLesson(stuId, date, mark) {
+    const stu = this.state.students.find(s => s.id === stuId);
+    if (!stu) return;
+    const marks = Object.assign({}, stu.lessonMarks || {});
+    const cur = marks[date] || '';
+    let used = Math.max(0, Number(stu.lessonUsed) || 0);
+    if (cur === 'done') used = Math.max(0, used - 1);
+    if (cur === mark) {
+      delete marks[date];
+    } else {
+      marks[date] = mark;
+      if (mark === 'done') used++;
+    }
+    stu.lessonMarks = marks;
+    stu.lessonUsed = used;
+    await DB.put('students', stu);
+    this.render();
+    const left = this._lessonLeft(stu);
+    if (cur === mark) U.toast('已取消');
+    else if (mark === 'done') U.toast(left !== null ? (left > 0 ? `已记一次，还剩 ${left} 次` : '已记一次，课时用完了') : '已记一次');
+    else U.toast('已标为这次不上，复习顺延到下次课');
+  },
+
+  tapMark(ev, stuId, date, mark) {
+    if (ev) ev.stopPropagation();
+    this.markLesson(stuId, date, mark);
+  },
+
+  tapReview(ev, stuId) {
+    if (ev) ev.stopPropagation();
+    this.reviewFor(stuId);
+  },
+
 
   _dueLine(n, isToday) {
     if (!n) return '没有到期的复习题';
@@ -558,7 +668,7 @@ const App = {
       if (!Number.isInteger(wd) || wd < 0) return '未设上课时间';
       return `每周${U.weekdayName(wd)}上课 ${this._timeRange(stu.lessonTime, stu.lessonEndTime)}`;
     }
-    const next = this._normalizeLessons(stu?.lessons).find(l => l.date > U.today());
+    const next = this._normalizeLessons(stu?.lessons).find(l => l.date > U.today() && this._lessonMark(stu, l.date) !== 'skip');
     if (next) return `下次 ${U.fmtDate(next.date)} ${this._timeRange(next.startTime, next.endTime)}`;
     return mode === 'dates' ? '未排后续上课日' : '未设上课时间';
   },
@@ -571,11 +681,19 @@ const App = {
   _nextReviewFor(stu, stage = 0) {
     const mode = this._lessonMode(stu);
     if (mode === 'dates') {
-      const next = this._normalizeLessons(stu.lessons).find(l => l.date > U.today());
+      const next = this._normalizeLessons(stu.lessons).find(l => l.date > U.today() && this._lessonMark(stu, l.date) !== 'skip');
       if (next) return next.date;
     } else if (mode === 'weekly') {
       const wd = Number(stu.lessonWeekday);
-      if (Number.isInteger(wd) && wd >= 0) return U.nextWeekday(wd);
+      if (Number.isInteger(wd) && wd >= 0) {
+        let next = U.nextWeekday(wd);
+        // 学生请假那次不上，就顺延到再下一次同一天
+        for (let i = 0; i < 8 && this._lessonMark(stu, next) === 'skip'; i++) {
+          const [y, m, d] = next.split('-').map(Number);
+          next = U.dateStr(new Date(y, m - 1, d + 7));
+        }
+        return next;
+      }
     }
     return U.addDays(REVIEW_GAPS[Math.min(stage, REVIEW_GAPS.length - 1)]);
   },
@@ -1187,7 +1305,8 @@ const App = {
     start.setDate(start.getDate() + st.scheduleOffset * 7);
     const todayStr = U.today();
     const labels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    const byDay = Array.from({ length: 7 }, (_, i) => {
+    const dayIdx = Math.min(6, Math.max(0, Number(st.scheduleDay) || 0));
+    const days = Array.from({ length: 7 }, (_, i) => {
       const date = new Date(start);
       date.setDate(start.getDate() + i);
       const dateStr = U.dateStr(date);
@@ -1203,9 +1322,11 @@ const App = {
     });
 
     const unscheduled = st.students.filter(s => !this._hasFutureLesson(s));
+    const lowLessons = st.students.filter(s => { const left = this._lessonLeft(s); return left !== null && left <= 2; });
     const total = st.students.length - unscheduled.length;
-    const todayCount = st.students.filter(s => this._lessonEvents(s, 0).length).length;
-    const rangeText = `${start.getMonth() + 1}/${start.getDate()} – ${byDay[6].date.getMonth() + 1}/${byDay[6].date.getDate()}`;
+    const todayCount = st.students.filter(s => this._lessonEvents(s, 0).some(e => !e.skipped)).length;
+    const rangeText = `${start.getMonth() + 1}/${start.getDate()} – ${days[6].date.getMonth() + 1}/${days[6].date.getDate()}`;
+    const day = days[dayIdx];
 
     return `
       <div class="schedule-sum">
@@ -1218,28 +1339,33 @@ const App = {
         <b class="range-jump" onclick="App.shiftSchedule(${-st.scheduleOffset})" title="点一下回到本周">${rangeText}${st.scheduleOffset ? ' · 回本周' : ''}</b>
         <button class="btn ghost" onclick="App.shiftSchedule(1)">后 7 天 ›</button>
       </div>
-      <p style="font-size:12px;color:var(--sub);margin:0 0 12px;line-height:1.6">按真实日期排课，临时加课、调课都可以。点学生进详情；「每周固定」只是可选的排课模板。</p>
+      <div class="weekstrip">
+        ${days.map((d, i) => `
+          <button class="wsday ${i === dayIdx ? 'on' : ''} ${d.isToday ? 'today' : ''}" onclick="App.selectScheduleDay(${i})">
+            <b>${d.isToday ? '今天' : d.label}</b>
+            <span>${d.date.getMonth() + 1}/${d.date.getDate()}</span>
+            <i class="${d.list.some(e => !e.skipped) ? 'has' : ''}"></i>
+          </button>`).join('')}
+      </div>
+      <p class="hintline">点某天看当天安排；<b>✓</b> 记一次已上（扣课时），<b>⊘</b> 请假或停课，复习会顺延到下次。</p>
 
-      ${byDay.map(day => `
-        <div class="daycard ${day.isToday ? 'today' : ''}">
-          <div class="dayhead">
-            <b>${day.label}</b>
-            <span>${day.date.getMonth() + 1}/${day.date.getDate()}</span>
-            ${day.isToday ? '<span class="tag ok">今天</span>' : ''}
-            <span class="src-tag">${day.list.length ? `${day.list.length} 人` : '无课'}</span>
-          </div>
-          ${day.list.length ? day.list.map(e => {
-            const s = e.stu;
-            return `<div class="lessonrow" onclick="App.viewStudent('${s.id}')">
-              <div class="ltime">${U.esc(this._timeRange(e.startTime, e.endTime))}</div>
-              <div class="lmain">
-                <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span><em class="src-tag">${e.source}</em></div>
-                <div class="lsub">${this._dueLine(e.due, day.isToday)}</div>
-              </div>
-              <div class="arrow">›</div>
-            </div>`;
-          }).join('') : '<div class="dayempty">这天没课</div>'}
-        </div>`).join('')}
+      <div class="daycard ${day.isToday ? 'today' : ''}">
+        <div class="dayhead">
+          <b>${day.isToday ? '今天' : day.label}</b>
+          <span>${day.date.getMonth() + 1}/${day.date.getDate()}</span>
+          <span class="src-tag">${day.list.length ? `${day.list.length} 人` : '无课'}</span>
+        </div>
+        ${day.list.length ? day.list.map(e => this._lessonRow(e, day)).join('') : '<div class="dayempty">这天没课</div>'}
+      </div>
+
+      ${lowLessons.length ? `
+        <div class="section-t">该续费了 · ${lowLessons.length} 人</div>
+        <div class="card">${lowLessons.map(s => `
+          <div class="row" onclick="App.viewStudent('${s.id}')">
+            <div class="avatar">${U.esc(s.name.slice(-2))}</div>
+            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · ${this._lessonLeftText(s)}</div></div>
+            <div class="arrow">›</div>
+          </div>`).join('')}</div>` : ''}
 
       ${unscheduled.length ? `
         <div class="section-t">还没排后续课 · ${unscheduled.length} 人</div>
@@ -1252,8 +1378,40 @@ const App = {
     `;
   },
 
+  /** 课表里的一节课：左边时间，中间名字+到期数+课时，右边两个动作 */
+  _lessonRow(e, day) {
+    const s = e.stu;
+    const mark = e.mark || '';
+    const left = this._lessonLeft(s);
+    const leftHtml = left === null ? '' : ` · <span class="${left <= 2 ? 'lowlesson' : ''}">${this._lessonLeftText(s)}</span>`;
+    const dueHtml = mark === 'skip'
+      ? '<span class="skipnote">这次不上，复习顺延到下次课</span>'
+      : e.due
+        ? `<span class="due-link" onclick="App.tapReview(event,'${s.id}')" title="点一下开始复习">${this._dueLine(e.due, day.isToday)}</span>`
+        : this._dueLine(0, day.isToday);
+    const status = mark === 'done' ? '<span class="tag ok">已上</span>'
+      : mark === 'skip' ? '<span class="tag warn">这次不上</span>' : '';
+    return `<div class="lessonrow ${mark === 'skip' ? 'off' : ''}" onclick="App.viewStudent('${s.id}')">
+      <div class="ltime">${U.esc(this._timeRange(e.startTime, e.endTime))}</div>
+      <div class="lmain">
+        <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span><em class="src-tag">${e.source}</em>${status}</div>
+        <div class="lsub">${dueHtml}${leftHtml}</div>
+      </div>
+      <div class="lacts">
+        <button class="ckbtn ${mark === 'done' ? 'on' : ''}" onclick="App.tapMark(event,'${s.id}','${day.dateStr}','done')" title="上完了，扣一次课时" aria-label="标记已上">✓</button>
+        <button class="ckbtn skip ${mark === 'skip' ? 'on' : ''}" onclick="App.tapMark(event,'${s.id}','${day.dateStr}','skip')" title="请假或停课，复习顺延" aria-label="这次不上">⊘</button>
+      </div>
+    </div>`;
+  },
+
+  selectScheduleDay(i) {
+    this.state.scheduleDay = Math.min(6, Math.max(0, Number(i) || 0));
+    this.render();
+  },
+
   shiftSchedule(delta) {
     this.state.scheduleOffset += Number(delta) || 0;
+    this.state.scheduleDay = 0;
     this.render();
   },
 
@@ -1311,6 +1469,15 @@ const App = {
       </div>
 
       <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="基础较弱 / 每次 90 分钟"></div>
+
+      <div class="field"><label>课时包（可不填）</label>
+        <div class="lessonpack">
+          <div><span>总课时</span><input class="input" type="number" min="0" step="1" inputmode="numeric" id="f-lessontotal" value="${Number(s?.lessonTotal) > 0 ? Number(s.lessonTotal) : ''}" placeholder="如 20"></div>
+          <div><span>已上</span><input class="input" type="number" min="0" step="1" inputmode="numeric" id="f-lessonused" value="${Math.max(0, Number(s?.lessonUsed) || 0)}"></div>
+        </div>
+        <p style="font-size:12px;color:var(--sub);margin:6px 0 0;line-height:1.55">填了总课时，课表上每节课点 ✓ 自动扣一次，剩 2 次会提醒续费。不填就不统计。</p>
+      </div>
+
       <div style="display:flex;gap:10px;margin-top:18px">
         ${s ? `<button class="btn danger" onclick="App.delStudent('${s.id}')">删除</button>` : ''}
         <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
@@ -1370,16 +1537,21 @@ const App = {
     const lessonTime = lessonMode === 'weekly' && timeEl ? timeEl.value : '';
     const lessonEndTime = lessonMode === 'weekly' && endTimeEl ? endTimeEl.value : '';
     const lessons = this._normalizeLessons(this._draftLessons);
+    const totalEl = document.getElementById('f-lessontotal');
+    const usedEl = document.getElementById('f-lessonused');
+    const lessonTotal = Math.max(0, Math.floor(Number(totalEl?.value) || 0));
+    const lessonUsed = Math.max(0, Math.floor(Number(usedEl?.value) || 0));
     if (!name) { U.toast('姓名不能空', 'err'); return; }
     if (lessonMode === 'weekly' && lessonWeekday < 0) { U.toast('选择每周上课日', 'err'); return; }
     if (lessonTime && lessonEndTime && lessonEndTime <= lessonTime) { U.toast('结束时间要晚于开始时间', 'err'); return; }
+    if (lessonTotal > 0 && lessonUsed > lessonTotal && !confirm(`已上 ${lessonUsed} 次，超过总课时 ${lessonTotal} 次。照样保存？`)) return;
     const badLesson = lessons.find(l => l.startTime && l.endTime && l.endTime <= l.startTime);
     if (badLesson) { U.toast(`${U.fmtDate(badLesson.date)} 的结束时间要晚于开始时间`, 'err'); return; }
 
     const old = id ? this.state.students.find(s => s.id === id) : null;
     const obj = id
-      ? Object.assign({}, old, { name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons })
-      : { id: U.uid('s'), name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons, subject: '数学', createdAt: Date.now() };
+      ? Object.assign({}, old, { name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons, lessonTotal, lessonUsed })
+      : { id: U.uid('s'), name, grade, note, lessonMode, lessonWeekday, lessonTime, lessonEndTime, lessons, lessonTotal, lessonUsed, lessonMarks: {}, subject: '数学', createdAt: Date.now() };
     const scheduleKey = x => JSON.stringify({
       mode: this._lessonMode(x),
       weekday: x.lessonWeekday,
@@ -1454,6 +1626,13 @@ const App = {
                 ? b.weak.map(w => `<span class="tag ${w.count >= 2 ? 'red' : 'warn'}">${U.esc(w.name)} ${w.count}</span>`).join('')
                 : '<span style="color:var(--sub)">暂无</span>'}</span>
             </div>
+            ${(() => {
+              const left = this._lessonLeft(s);
+              if (left === null) return '';
+              const used = Math.max(0, Number(s.lessonUsed) || 0);
+              return `<div class="bc-line"><span class="bc-k">课时</span>
+                <span class="bc-v ${left <= 2 ? 'lowlesson' : ''}">已上 ${used} / 共 ${Number(s.lessonTotal)} 次 · ${this._lessonLeftText(s)}</span></div>`;
+            })()}
             <div class="bc-line"><span class="bc-k">最近录入</span><span class="bc-v">${b.lastAdd ? U.fmtDate(b.lastAdd) : '—'}</span></div>
             <div class="bc-line"><span class="bc-k">上次复习</span><span class="bc-v">${b.lastReview ? U.fmtDate(b.lastReview) : '还没复习过'}</span></div>
           </div>
@@ -2401,17 +2580,17 @@ const App = {
     return cv;
   },
 
-  saveReportImage() {
+  /** 手机上直接调系统分享面板发微信；不支持就退回下载 */
+  async saveReportImage() {
     const cv = this._reportCanvas();
     if (!cv) return;
     const stu = this.state.students.find(s => s.id === this.state.report.studentId);
-    const a = document.createElement('a');
-    a.href = cv.toDataURL('image/png');
-    a.download = `${stu.name}-学情-${U.today()}.png`;
-    a.click();
-    U.toast('图片已保存');
+    const blob = await new Promise(resolve => cv.toBlob(resolve, 'image/png'));
+    if (!blob) { U.toast('图片生成失败，换个浏览器试试', 'err'); return; }
+    const how = await this._saveBlob(blob, `${stu.name}-学情-${U.today()}.png`, '学情图片');
+    if (how === 'cancel') return;
+    U.toast(how === 'share' ? '已打开分享，选微信发给家长' : '图片已保存');
   },
-
   /* ---------- 设置 ---------- */
   viewSettings() {
     const c = AI.cfg();
@@ -2773,6 +2952,7 @@ const App = {
       const how = await this._saveBlob(blob, name, '错题同步包');
       if (how === 'cancel') return;
       localStorage.setItem('last_export_at', String(Date.now()));
+      localStorage.setItem('backup_at', String(Date.now()));
       this.closeModal();
       U.toast(how === 'share' ? `已分享 ${questions.length} 道` : `已导出 ${questions.length} 道`);
     } catch (err) {
@@ -2888,6 +3068,16 @@ const App = {
         const v = item[k];
         if ((v === undefined || v === null || v === '') && cur[k] !== undefined) merged[k] = cur[k];
       });
+      // 课时是累计值：旧版本导出的包没有这两个字段，或者另一台设备还没记过（0），
+      // 不能拿它把本地已经上过的次数冲掉。打卡记录按日期合并，双方各记的各留。
+      ['lessonTotal', 'lessonUsed'].forEach(k => {
+        const v = item[k];
+        if (v === undefined || v === null || v === '' || (Number(v) === 0 && Number(cur[k]) > 0)) merged[k] = cur[k];
+      });
+      const marks = item.lessonMarks && typeof item.lessonMarks === 'object' ? item.lessonMarks : null;
+      merged.lessonMarks = marks
+        ? Object.assign({}, cur.lessonMarks || {}, marks)
+        : (cur.lessonMarks || {});
       out.toWrite.push(merged);
       out.updated++;
     });
@@ -2946,7 +3136,10 @@ const App = {
     };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const how = await this._saveBlob(blob, `错题备份-${U.today()}.json`, '错题备份');
-    if (how !== 'cancel') U.toast(how === 'share' ? '已分享备份文件' : '已导出备份');
+    if (how !== 'cancel') {
+      try { localStorage.setItem('backup_at', String(Date.now())); } catch (e) { /* 隐私模式忽略 */ }
+      U.toast(how === 'share' ? '已分享备份文件' : '已导出备份');
+    }
   },
 
   importData() {

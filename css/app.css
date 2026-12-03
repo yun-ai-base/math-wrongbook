@@ -511,6 +511,59 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 .lsub { font-size: 12px; color: var(--sub); margin-top: 2px; }
 .dayempty { padding: 12px; font-size: 12px; color: var(--sub); text-align: center; }
 
+/* 周条：7 天横排，点哪天看哪天 */
+.weekstrip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 8px; }
+.wsday {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 7px 2px 6px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); color: var(--text); font-family: inherit; cursor: pointer;
+}
+.wsday b { font-size: 12px; font-weight: 600; line-height: 1.2; }
+.wsday span { font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.wsday i { width: 4px; height: 4px; border-radius: 50%; background: transparent; }
+.wsday i.has { background: var(--primary); }
+.wsday.today { border-color: var(--primary); }
+.wsday.on { background: var(--primary); border-color: var(--primary); }
+.wsday.on b, .wsday.on span { color: #fff; }
+.wsday.on i.has { background: #fff; }
+.hintline { font-size: 12px; color: var(--sub); margin: 0 0 10px; line-height: 1.6; }
+.hintline b { color: var(--primary); }
+
+/* 课表行右侧的「已上 / 这次不上」 */
+.lacts { display: flex; gap: 6px; flex: none; }
+.ckbtn {
+  width: 30px; height: 30px; padding: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); background: var(--card); color: var(--sub);
+  font-size: 13px; line-height: 1; font-family: inherit; cursor: pointer;
+}
+.ckbtn.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+.ckbtn.skip.on { background: var(--warn); border-color: var(--warn); color: #fff; }
+.lessonrow.off .ltime, .lessonrow.off .lname { text-decoration: line-through; opacity: .55; }
+.due-link { color: var(--primary); border-bottom: 1px dashed currentColor; cursor: pointer; }
+.skipnote { color: var(--warn); }
+.lowlesson { color: var(--danger); font-weight: 600; }
+.lname .tag { margin-left: 6px; font-size: 11px; padding: 1px 6px; }
+
+/* 没备份的提醒条 */
+.backupbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--warn-soft); border: 1px solid #fde68a; border-radius: var(--radius);
+  padding: 10px 12px; margin-bottom: 12px; cursor: pointer;
+}
+.bb-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bb-text b { font-size: 13px; color: #92400e; }
+.bb-text span { font-size: 11px; color: #a16207; }
+.bb-act { display: flex; align-items: center; gap: 8px; flex: none; }
+.bb-act .btn { padding: 5px 9px; font-size: 12px; }
+.bb-go { font-size: 12px; font-weight: 600; color: #b45309; white-space: nowrap; }
+
+/* 学生表单里的课时包 */
+.lessonpack { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lessonpack > div { display: flex; flex-direction: column; gap: 4px; }
+.lessonpack span { font-size: 12px; color: var(--sub); }
+.t .when { font-style: normal; font-size: 12px; font-weight: 500; color: var(--primary); margin-left: 8px; }
+
 .schedule-tools {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   margin-bottom: 10px;
