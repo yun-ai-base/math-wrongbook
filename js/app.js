@@ -780,6 +780,7 @@ const App = {
   printVariantSet(id) {
     const q = this.state.questions.find(x => x.id === id);
     if (!q || !q.variants?.length) return;
+    if (this.isMobile() && !confirm('手机上打印容易排版错位。建议在电脑上操作。\n要继续吗？')) return;
     document.getElementById('printArea').innerHTML = `
       <div class="print-sheet">
         <h2>错题重做 · ${U.esc(q.kpName)}</h2>
@@ -919,9 +920,14 @@ const App = {
     this.render();
   },
 
+  isMobile() {
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  },
+
   doPrint() {
     const qs = [...this.state.paperSel].map(id => this.state.questions.find(q => q.id === id)).filter(Boolean);
     if (!qs.length) return;
+    if (this.isMobile() && !confirm('手机上打印容易排版错位、也可能存不了 PDF。\n\n更稳的做法是在电脑上打开这个页面组卷。\n要继续吗？')) return;
     const stu = this.state.students.find(s => s.id === this.state.paperStudentId);
     const title = stu ? `${stu.name} · 错题重做` : '错题重做卷';
     document.getElementById('printArea').innerHTML = `

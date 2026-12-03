@@ -352,3 +352,33 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 .lockcard h2 { font-size: 19px; margin: 0 0 6px; font-weight: 600; }
 .locksub { font-size: 13px; color: var(--sub); margin: 0 0 18px; }
 .locknote { font-size: 12px; color: #9aa0a8; margin: 16px 0 0; line-height: 1.6; }
+
+/* ===== 移动端修补 ===== */
+
+/* iOS Safari 聚焦 16px 以下输入框会强制放大页面，且不会缩回 */
+@media (max-width: 767px) {
+  .input, select.input, textarea.input, #root select, #root input[type="password"] {
+    font-size: 16px !important;
+  }
+  /* 触控目标再放大一点 */
+  .chip { padding: 9px 12px; font-size: 13px; }
+  .cbox { width: 22px; height: 22px; }
+  .tabbar button { padding: 7px 0; }
+}
+
+/* 底部安全区：iPhone 的 home indicator 不要压住导航 */
+.app { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+.sheet { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+
+/* iOS 地址栏伸缩导致 100vh 不准 */
+.lockwrap { min-height: 100vh; min-height: 100dvh; }
+
+/* 小屏（iPhone SE / 老安卓 360）压缩一点留白 */
+@media (max-width: 374px) {
+  .wrap { padding: 4px 12px 16px; }
+  .card { padding: 14px; }
+  .metric b { font-size: 21px; }
+  .shots { grid-template-columns: repeat(2, 1fr); }
+  .rc-nums b { font-size: 20px; }
+  .qcard .cropbox { max-height: 160px; }
+}
