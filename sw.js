@@ -11,7 +11,7 @@
  *     部署脚本会给 js/css 加 ?v=xxx，URL 变了自然就是新请求，不会卡在旧代码上。
  *   - 跨域请求（AI 接口）一律不拦，免得干扰真实请求和错误处理。
  */
-const CACHE = 'wrongbook-v1';
+const CACHE = 'wrongbook-v3';
 const CORE = ['./manifest.json', './icon-512.png'];
 
 /** 预缓存：连 index.html 里带版本号的 js/css 一起抓，第一次访问完就能离线用 */
@@ -63,6 +63,8 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   if (!sameOrigin(req.url)) return;
+  // 接口数据不能缓存：收件箱清空后如果还读旧缓存，就会把已经收过的题再收一遍
+  if (new URL(req.url).pathname.startsWith('/api/')) return;
 
   if (req.mode === 'navigate') {
     e.respondWith(

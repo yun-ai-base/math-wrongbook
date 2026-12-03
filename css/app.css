@@ -431,3 +431,41 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 }
 .at-save.ok { color: var(--ok, #12805c); }
 .at-save.bad { color: var(--danger); }
+
+/* ---------- 课前速览卡 ---------- */
+.briefcard {
+  background: var(--card); border-radius: var(--radius);
+  border: 1px solid var(--line); padding: 14px; margin-bottom: 12px;
+}
+.bc-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.bc-h b { font-size: 16px; font-weight: 600; }
+.bc-when { font-size: 12px; color: var(--sub); margin-left: 8px; }
+.bc-line {
+  display: flex; gap: 10px; align-items: flex-start;
+  font-size: 13px; padding: 5px 0; border-top: 1px solid var(--line);
+}
+.bc-k { color: var(--sub); flex: none; width: 60px; }
+.bc-v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+
+/* ---------- 一键组卷 ---------- */
+.autoq { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.autoq select { flex: none; width: 92px; }
+.autoq .btn { flex: 1; }
+
+/* ---------- 打印答案页 ---------- */
+.print-ans { page-break-before: always; }
+.print-ans .ans-q { font-size: 13px; line-height: 1.7; margin-bottom: 9px; }
+.print-ans .ans-q b { color: var(--text); }
+.print-ans .ans-q .sol { color: #444; }
+
+/* ---------- 课后微信 ---------- */
+.notecard {
+  background: var(--card); border-radius: var(--radius);
+  border: 1px solid var(--line); padding: 16px;
+}
+.notecard .nc-text {
+  font-size: 15px; line-height: 1.85; white-space: pre-wrap;
+  background: #f0fdf4; border-radius: 10px; padding: 14px;
+  border: 1px solid #d7f0e0;
+}
+.notecard .nc-hint { font-size: 12px; color: var(--sub); margin: 10px 0 0; line-height: 1.6; }

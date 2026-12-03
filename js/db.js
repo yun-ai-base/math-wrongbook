@@ -161,6 +161,23 @@ const U = {
     d.setDate(d.getDate() + n);
     return this.dateStr(d);
   },
+  /**
+   * 下一个指定星期几的日期。周日记 0。
+   * 今天正好是这天时给 7 天后——老师通常是上完课才录题，
+   * 排到「今天」等于这节课要复习刚录的题，没意义。
+   */
+  nextWeekday(wd) {
+    if (wd == null || wd < 0) return this.addDays(1);
+    const d = new Date();
+    let diff = (Number(wd) - d.getDay() + 7) % 7;
+    if (diff === 0) diff = 7;
+    d.setDate(d.getDate() + diff);
+    return this.dateStr(d);
+  },
+  /** 星期几的中文简称，0=周日 */
+  weekdayName(wd) {
+    return ['日', '一', '二', '三', '四', '五', '六'][Number(wd)] || '';
+  },
   fmtDate(iso) {
     if (!iso) return '';
     const [y, m, d] = iso.split('-');

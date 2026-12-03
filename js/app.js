@@ -20,10 +20,13 @@ const App = {
     reviewIdx: 0,
     reviewDone: 0,
     report: { studentId: '', days: 7, data: null, loading: false },
+    note: { studentId: '', days: 7, data: null, loading: false },
     variantLoading: false,
     statsScope: 'pending',   // pending 只看待攻克 / all 含已掌握
     cleanPrint: true,        // 打印重做卷时淡化红笔/蓝笔批改痕迹
-    captureStudentId: ''     // 拍照前指定的学生：决定 AI 只喂哪个年级的考点
+    printAnswer: true,       // 重做卷是否附答案与关键步骤页
+    paperCount: 10,          // 一键组卷默认题量
+    captureStudentId: '',    // 拍照前指定的学生：决定 AI 只喂哪个年级的考点
   },
 
   /* ---------- 应用锁定 ---------- */
@@ -167,9 +170,9 @@ const App = {
       // 否则增量导出会把「从没同步过」的老数据当成「没有变化」全部漏掉。
       if (!q.updatedAt) q.updatedAt = Number(q.createdAt) || 1;
       if (!q.nextReview) {
-        const base = new Date((q.date || U.today()) + 'T00:00:00');
-        base.setDate(base.getDate() + 1);
-        q.nextReview = U.dateStr(base);
+        // 老记录没有排期：配了课表的按下次课排，没配的才退回固定间隔
+        const stu = this.state.students.find(s => s.id === q.studentId);
+        q.nextReview = this._nextReviewFor(stu, q.stage || 0);
       }
     });
     this.state.questions = qs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -193,7 +196,8 @@ const App = {
       stats: () => this.viewStats(),
       settings: () => this.viewSettings(),
       review: () => this.viewReview(),
-      report: () => this.viewReport()
+      report: () => this.viewReport(),
+      note: () => this.viewNote()
     }[v] || (() => this.viewHome()))();
 
     const titles = {
@@ -205,10 +209,11 @@ const App = {
       stats: ['学情', '谁卡在哪个考点'],
       settings: ['设置', 'AI 与数据'],
       review: ['今日复习', '按遗忘曲线排的'],
-      report: ['家长周报', '生成 → 转发微信']
+      report: ['家长周报', '生成 → 转发微信'],
+      note: ['课后反馈', '一条能直接发的微信']
     };
     const [t, s] = titles[v] || titles.home;
-    const backView = { review: 'home', report: 'stats' }[v];
+    const backView = { review: 'home', report: 'stats', note: 'students' }[v];
 
     document.getElementById('root').innerHTML = `
       <div class="app">
@@ -250,6 +255,23 @@ const App = {
     return this.state.questions.filter(q => q.status !== 'mastered' && (q.nextReview || '') <= today);
   },
 
+  /**
+   * 上课前扫一眼用的速览数据。
+   * 老师真实场景是学生马上进门，要的是「今天复习几道 + 他最弱的三块是什么 + 上次动到哪」，
+   * 而不是点进错题库筛学生再翻列表。
+   */
+  _brief(stu) {
+    const qs = this.state.questions.filter(q => q.studentId === stu.id);
+    const pend = qs.filter(q => q.status !== 'mastered');
+    const today = U.today();
+    const due = pend.filter(q => (q.nextReview || '') <= today);
+    const weak = this.aggByKP(pend).slice(0, 3);
+    let lastReview = '';
+    qs.forEach(q => (q.reviewLog || []).forEach(l => { if (l.date > lastReview) lastReview = l.date; }));
+    const lastAdd = qs.reduce((m, q) => ((q.date || '') > m ? q.date : m), '');
+    return { due, pend, weak, lastReview, lastAdd, repeated: weak.filter(w => w.count >= 2) };
+  },
+
   viewHome() {
     const qs = this.state.questions;
     const month = U.today().slice(0, 7);
@@ -267,7 +289,26 @@ const App = {
     }
 
     const recent = qs.slice(0, 4);
+    const todayWd = new Date().getDay();
+    const todayStu = this.state.students.filter(s => typeof s.lessonWeekday === 'number' && s.lessonWeekday === todayWd);
+    const briefRows = todayStu.map(s => {
+      const b = this._brief(s);
+      const top = b.weak[0];
+      return `<div class="row" onclick="App.viewStudent('${s.id}')">
+        <div class="avatar">${U.esc(s.name.slice(-2))}</div>
+        <div class="main">
+          <div class="t">${U.esc(s.name)}</div>
+          <div class="s">复习 ${b.due.length} 道${top ? ' · 最弱 ' + U.esc(top.name) : ' · 暂无弱项'}</div>
+        </div>
+        <div class="arrow">›</div>
+      </div>`;
+    }).join('');
+
     return `
+      ${todayStu.length ? `
+      <div class="section-t">今天要见 · 周${U.weekdayName(todayWd)}</div>
+      <div class="card" style="margin-bottom:12px">${briefRows}</div>` : ''}
+
       ${due.length ? `
       <div class="duecard" onclick="App.startReview()">
         <div>
@@ -385,10 +426,14 @@ const App = {
 
   removeShot(i) { this.state.shots.splice(i, 1); this.render(); },
 
-  /** 一张卷子最终算给哪个学生：手动选的 > 卷头姓名匹配 > 全库只有一个学生时默认他 */
+  /** 一张卷子最终算给哪个学生：手动选的 > 卷头姓名匹配 > 卷头没读出名字且库里只有一个人时默认他 */
   _resolvedSid(r) {
+    if (r._studentId) return r._studentId;
     const m = r.studentName ? this.matchStudent(r.studentName) : null;
-    return r._studentId || (m && m.id) || (this.state.students.length === 1 ? this.state.students[0].id : '');
+    if (m && m.id) return m.id;
+    // 卷头明明读出了名字、但名单里对不上，就不猜了——归错学生比让老师多点一下糟糕得多
+    if (!r.studentName && this.state.students.length === 1) return this.state.students[0].id;
+    return '';
   },
 
   /** 识别结果的一句话说明 */
@@ -413,6 +458,18 @@ const App = {
     return hasS ? 's' : 'j';
   },
 
+  /**
+   * 下次复习日期。
+   * 配了课表就排到下一次课——独立老师每周才见学生一两次，
+   * 按 1/3/7/15/30 天排，到期的学生根本不在场，那个排期点是废的。
+   * 没配课表才退回固定间隔。
+   */
+  _nextReviewFor(stu, stage = 0) {
+    const wd = stu && typeof stu.lessonWeekday === 'number' ? stu.lessonWeekday : -1;
+    if (wd >= 0) return U.nextWeekday(wd);
+    return U.addDays(REVIEW_GAPS[Math.min(stage, REVIEW_GAPS.length - 1)]);
+  },
+
   async runRecognize() {
     const shots = this.state.shots.slice();
     if (!shots.length) return;
@@ -427,43 +484,55 @@ const App = {
     const stage = capStu ? this._stageOf(capStu) : this._classStage();
     const grade = capStu ? capStu.grade : null;
     const fallbackGrade = capStu?.grade || this.state.students[0]?.grade || '八上';
-    const results = [];
+    const out = new Array(shots.length).fill(null);
+    let finished = 0;
     let cancelled = false;
     try {
-      for (let i = 0; i < shots.length; i++) {
-        if (signal.aborted) { cancelled = true; break; }
-        const img = shots[i];
-        this.state.parsingNote = `第 ${i + 1} / ${shots.length} 张`;
-        this._setParsingNote(this.state.parsingNote);
-        let r;
-        try {
-          r = await AI.recognize(img, { stage, studentNames: names, grade, signal });
-        } catch (err) {
-          if (err.cancelled) { cancelled = true; break; }
-          r = { studentName: '', questions: [], _error: err.message };
+      // 串行认 20 张要等一分多钟。3 路并发压到三分之一，
+      // 再往上会被浏览器的同域名连接数限制卡住，反而更慢。
+      const LIMIT = Math.min(3, shots.length);
+      let cursor = 0;
+      const worker = async () => {
+        for (;;) {
+          if (signal.aborted) return;
+          const i = cursor++;
+          if (i >= shots.length) return;
+          const img = shots[i];
+          let r;
+          try {
+            r = await AI.recognize(img, { stage, studentNames: names, grade, signal });
+          } catch (err) {
+            if (err.cancelled) return;
+            r = { studentName: '', questions: [], _error: err.message };
+          }
+          // 逐题裁图
+          const qs = (r.questions || []);
+          await Promise.all(qs.map(async q => {
+            q._crop = q.bbox ? await Crop.byBox(img, q.bbox) : null;
+          }));
+          // 手动选的优先，其次看卷头姓名能不能对上，省得老师逐张选
+          const matched = r.studentName ? this.matchStudent(r.studentName) : null;
+          const bind = capStu || matched;
+          out[i] = Object.assign(
+            { image: img, grade: bind?.grade || fallbackGrade, _studentId: bind?.id || '' },
+            r
+          );
+          finished++;
+          this._setParsingNote(`已完成 ${finished} / ${shots.length} 张`);
         }
-        // 逐题裁图
-        const qs = (r.questions || []);
-        await Promise.all(qs.map(async q => {
-          q._crop = q.bbox ? await Crop.byBox(img, q.bbox) : null;
-        }));
-        // 手动选的优先，其次看卷头姓名能不能对上，省得老师逐张选
-        const matched = r.studentName ? this.matchStudent(r.studentName) : null;
-        const bind = capStu || matched;
-        results.push(Object.assign(
-          { image: img, grade: bind?.grade || fallbackGrade, _studentId: bind?.id || '' },
-          r
-        ));
-      }
-      this.state.results = results;
+      };
+      await Promise.all(Array.from({ length: LIMIT }, worker));
+      this.state.results = out.filter(Boolean);
+      cancelled = signal.aborted;
     } finally {
       this.state.parsing = false;
       this._abort = null;
       this.state.parsingNote = '';
       if (cancelled) {
-        U.toast(results.length
-          ? `已取消，前面 ${results.length} 张的识别结果留着，可以直接确认入库`
-          : '已取消，这次没有识别结果', results.length ? 'ok' : '');
+        const n = (this.state.results || []).length;
+        U.toast(n
+          ? `已取消，前面 ${n} 张的识别结果留着，可以直接确认入库`
+          : '已取消，这次没有识别结果', n ? 'ok' : '');
       }
       this.render();
     }
@@ -572,7 +641,8 @@ const App = {
           ? `<button class="btn primary" style="flex:2" onclick="App.saveResults()">确认入库 ${totalQ} 道</button>`
           : `<button class="btn primary" style="flex:2;opacity:.45" disabled>没有可入库的题</button>`}
       </div>
-      ${totalQ && noStudent ? '<p style="font-size:12px;color:var(--danger,#d33);text-align:center;margin-top:8px">还有卷子没选学生，点上面的下拉框选一下</p>' : ''}`;
+      ${totalQ && noStudent ? '<p style="font-size:12px;color:var(--danger,#d33);text-align:center;margin-top:8px">还有卷子没选学生，点上面的下拉框选一下</p>' : ''}
+      ${totalQ ? '<button class="btn ghost block" style="margin-top:8px;font-size:13px" onclick="App.pushToDesktop()">手机拍的在电脑上收 · 传到电脑</button>' : ''}`;
   },
 
   _refreshConfirmFooter() {
@@ -799,7 +869,6 @@ const App = {
     let saved = 0, skipped = 0;
     const batch = [];
     const papers = [];
-    const tomorrow = U.addDays(1);
 
     for (const r of st.results) {
       const sid = this._resolvedSid(r);
@@ -818,9 +887,14 @@ const App = {
           kpId: kp?.id || '', kpName: kp?.name || (q.kp || '未分类'), chapter: kp?.chapter || '',
           image: q._crop || r.image,
           paperId,
-          no: q.no || '', stem: q.stem || '', reason: q.reason || '',
+          no: q.no || '', stem: q.stem || '',
+          // 完整题干与答案：变式题、重做卷答案页、家长反馈都靠它，
+          // 只存 40 字摘要的话下游全是残的
+          stemFull: q.stemFull || '', answer: q.answer || '',
+          solution: q.solution || '', difficulty: Number(q.difficulty) || 0,
+          reason: q.reason || '',
           status: 'new', wrongCount: 1, source: '作业',
-          stage: 0, nextReview: tomorrow,
+          stage: 0, nextReview: this._nextReviewFor(stu, 0),
           date: U.today(), createdAt: Date.now(),
           reviewLog: [], variants: []
         });
@@ -844,6 +918,121 @@ const App = {
     st.results = []; st.shots = [];
     U.toast(`已入库 ${saved} 道错题` + (skipped ? `，跳过 ${skipped} 道` : ''));
     this.go('home');
+  },
+
+  /* ---------- 手机 → 电脑直传 ----------
+   * 依赖 serve.js 接收端。线上 GitHub Pages 没有后端，这两个动作会失败并提示，
+   * 手机上想搬数据仍然走「加密仓库」那条路。
+   */
+  async pushToDesktop() {
+    const st = this.state;
+    const items = [];
+    for (const r of st.results) {
+      const sid = this._resolvedSid(r);
+      const stu = st.students.find(s => s.id === sid);
+      const qs = (r.questions || []).filter(q => q.wrong !== false);
+      for (const q of qs) {
+        const kp = q._kp || findKP(q.kp);
+        items.push({
+          id: U.uid('t'),
+          studentId: stu?.id || '', studentName: stu?.name || r.studentName || '',
+          grade: stu?.grade || r.grade || '',
+          kpId: kp?.id || '', kpName: kp?.name || (q.kp || '未分类'), chapter: kp?.chapter || '',
+          image: q._crop || '', paperImage: r.image || '',
+          no: q.no || '', stem: q.stem || '', stemFull: q.stemFull || '',
+          answer: q.answer || '', solution: q.solution || '',
+          difficulty: Number(q.difficulty) || 0, reason: q.reason || ''
+        });
+      }
+    }
+    if (!items.length) { U.toast('没有可传的题', 'err'); return; }
+    try {
+      const res = await fetch('/api/inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const out = await res.json();
+      if (!out.ok) throw new Error(out.error || '服务端拒绝');
+      U.toast(`已传到电脑，${items.length} 道。去电脑上点「收取」`);
+    } catch (e) {
+      U.toast('传不过去：电脑上的 serve.js 没在跑，或者手机不在同一个 WiFi', 'err');
+    }
+  },
+
+  async pullFromPhone() {
+    let data;
+    try {
+      const res = await fetch('/api/inbox', { headers: { 'Accept': 'application/json' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      data = await res.json();
+    } catch (e) {
+      U.toast('连不上本机服务。先在电脑上跑 serve.js 再打开本页', 'err');
+      return;
+    }
+    const items = (data && data.items) || [];
+    if (!items.length) { U.toast('还没有手机传来的题'); return; }
+
+    const st = this.state;
+    const batch = [];
+    const papers = [];
+    const paperMap = new Map();
+    let lost = 0, duplicate = 0;
+    // 清收件箱那一下万一失败，下次再点「收取」也不能把同一道题塞两遍
+    const seenTransfer = new Set(st.questions.map(q => q.transferId).filter(Boolean));
+
+    for (const it of items) {
+      if (it.id && seenTransfer.has(it.id)) { duplicate++; continue; }
+      let stu = it.studentId ? st.students.find(s => s.id === it.studentId) : null;
+      if (!stu && it.studentName) stu = this.matchStudent(it.studentName);
+      if (!stu) { lost++; continue; }
+
+      // 同一张卷的多道题共用一份整卷图
+      let paperId = '';
+      if (it.paperImage) {
+        if (paperMap.has(it.paperImage)) paperId = paperMap.get(it.paperImage);
+        else {
+          paperId = U.uid('p');
+          paperMap.set(it.paperImage, paperId);
+          papers.push({ id: paperId, image: it.paperImage, createdAt: Date.now() });
+        }
+      }
+
+      batch.push({
+        id: U.uid('q'),
+        transferId: it.id || '',
+        studentId: stu.id, studentName: stu.name, grade: stu.grade,
+        kpId: it.kpId || '', kpName: it.kpName || '未分类', chapter: it.chapter || '',
+        image: it.image || it.paperImage || '', paperId,
+        no: it.no || '', stem: it.stem || '', stemFull: it.stemFull || '',
+        answer: it.answer || '', solution: it.solution || '',
+        difficulty: Number(it.difficulty) || 0, reason: it.reason || '',
+        status: 'new', wrongCount: 1, source: '手机',
+        stage: 0, nextReview: this._nextReviewFor(stu, 0),
+        date: U.today(), createdAt: Date.now(),
+        reviewLog: [], variants: []
+      });
+      if (it.id) seenTransfer.add(it.id);
+    }
+
+    if (!batch.length) {
+      if (duplicate) {
+        try { await fetch('/api/inbox', { method: 'DELETE' }); } catch (e) { /* 下次再收仍然会去重 */ }
+        U.toast('这些题已经收过了，没有重复入库');
+        return;
+      }
+      U.toast(`收到 ${items.length} 道，但电脑上找不到对应学生（先建学生再收）`, 'err');
+      return;
+    }
+    if (papers.length) await DB.bulk('papers', papers);
+    await DB.bulk('questions', batch);
+    try { await fetch('/api/inbox', { method: 'DELETE' }); } catch (e) { /* 清不掉下次重复收，靠 id 去重兜不住，提示一下 */ }
+    await this.reload();
+    U.toast(`收取 ${batch.length} 道`
+      + (lost ? `，${lost} 道因找不到学生跳过` : '')
+      + (duplicate ? `，${duplicate} 道已收过自动跳过` : ''));
+    this.render();
   },
 
   /* ---------- 学生 ---------- */
@@ -882,6 +1071,11 @@ const App = {
         <optgroup label="初中">${GRADES_JUNIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
         <optgroup label="高中">${GRADES_SENIOR.map(g => `<option ${s?.grade === g ? 'selected' : ''}>${g}</option>`).join('')}</optgroup>
       </select></div>
+      <div class="field"><label>每周哪天上课</label><select class="input" id="f-weekday">
+        <option value="-1" ${s?.lessonWeekday == null || s.lessonWeekday < 0 ? 'selected' : ''}>不固定</option>
+        ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${s?.lessonWeekday === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
+      </select>
+      <p style="font-size:12px;color:var(--sub);margin:6px 0 0;line-height:1.55">填了以后，他的错题会直接排到下一次课复习，不再按 1/3/7/15/30 天走</p></div>
       <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="周五晚课 / 基础较弱"></div>
       <div style="display:flex;gap:10px;margin-top:18px">
         ${s ? `<button class="btn danger" onclick="App.delStudent('${s.id}')">删除</button>` : ''}
@@ -894,15 +1088,32 @@ const App = {
     const name = document.getElementById('f-name').value.trim();
     const grade = document.getElementById('f-grade').value;
     const note = document.getElementById('f-note').value.trim();
+    const wdEl = document.getElementById('f-weekday');
+    const lessonWeekday = wdEl ? Number(wdEl.value) : -1;
     if (!name) { U.toast('姓名不能空', 'err'); return; }
     const obj = id
-      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note })
-      : { id: U.uid('s'), name, grade, note, subject: '数学', createdAt: Date.now() };
+      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note, lessonWeekday })
+      : { id: U.uid('s'), name, grade, note, lessonWeekday, subject: '数学', createdAt: Date.now() };
     await DB.put('students', obj);
+    // 课表变了，之前按旧课表排的题也要一起重排，不然一半按旧日子一半按新日子
+    const old = id ? this.state.students.find(s => s.id === id) : null;
+    let rescheduled = 0;
+    if (old && old.lessonWeekday !== obj.lessonWeekday) {
+      const qs = await DB.all('questions');
+      for (const q of qs) {
+        if (q.studentId !== obj.id || q.status === 'mastered') continue;
+        const next = this._nextReviewFor(obj, q.stage || 0);
+        if (next !== q.nextReview) {
+          q.nextReview = next;
+          await DB.put('questions', q);
+          rescheduled++;
+        }
+      }
+    }
     await this.reload();
     this.closeModal();
     this.render();
-    U.toast(id ? '已更新' : '已添加');
+    U.toast((id ? '已更新' : '已添加') + (rescheduled ? `，${rescheduled} 道题已按新课表重排` : ''));
   },
 
   async delStudent(id) {
@@ -924,6 +1135,7 @@ const App = {
     const qs = this.state.questions.filter(q => q.studentId === id);
     const pend = qs.filter(q => q.status !== 'mastered');
     const kpStat = this.aggByKP(pend).slice(0, 5);
+    const b = this._brief(s);
 
     document.getElementById('root').innerHTML = `
       <div class="app">
@@ -935,15 +1147,34 @@ const App = {
           <div class="acts"><button class="btn ghost" onclick="App.openStudentForm('${s.id}')">编辑</button></div>
         </div>
         <div class="wrap">
+          <div class="briefcard">
+            <div class="bc-h">
+              <div>
+                <b>今天该复习 ${b.due.length} 道</b>
+                <span class="bc-when">${typeof s.lessonWeekday === 'number' && s.lessonWeekday >= 0
+                  ? `每周${U.weekdayName(s.lessonWeekday)}上课` : '未设上课时间'}</span>
+              </div>
+              ${b.due.length ? `<button class="btn primary" style="padding:7px 14px;font-size:13px" onclick="App.reviewFor('${s.id}')">开始复习</button>` : ''}
+            </div>
+            <div class="bc-line"><span class="bc-k">最弱三块</span>
+              <span class="bc-v">${b.weak.length
+                ? b.weak.map(w => `<span class="tag ${w.count >= 2 ? 'red' : 'warn'}">${U.esc(w.name)} ${w.count}</span>`).join('')
+                : '<span style="color:var(--sub)">暂无</span>'}</span>
+            </div>
+            <div class="bc-line"><span class="bc-k">最近录入</span><span class="bc-v">${b.lastAdd ? U.fmtDate(b.lastAdd) : '—'}</span></div>
+            <div class="bc-line"><span class="bc-k">上次复习</span><span class="bc-v">${b.lastReview ? U.fmtDate(b.lastReview) : '还没复习过'}</span></div>
+          </div>
+
           <div class="grid3" style="margin-bottom:12px">
             <div class="metric"><b>${pend.length}</b><span>待攻克</span></div>
             <div class="metric"><b>${qs.length - pend.length}</b><span>已掌握</span></div>
             <div class="metric"><b>${new Set(qs.map(q => q.kpId).filter(Boolean)).size}</b><span>涉及考点</span></div>
           </div>
-          <div class="grid2" style="margin-bottom:12px">
+          <div class="grid2" style="margin-bottom:10px">
             <button class="btn" onclick="App.reportFor('${s.id}')">生成周报</button>
             <button class="btn" onclick="App.paperFor('${s.id}')">给他组卷</button>
           </div>
+          <button class="btn block" style="margin-bottom:12px" onclick="App.noteFor('${s.id}')">课后发条微信给家长</button>
           ${kpStat.length ? `<div class="card"><p class="card-t">薄弱考点</p>${kpStat.map(k => `
             <div style="margin-bottom:10px">
               <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
@@ -1106,7 +1337,9 @@ const App = {
         ${(q.variants && q.variants.length) ? q.variants.map((v, i) => `
           <div style="padding:9px 0;border-bottom:1px solid var(--line)">
             <div style="font-size:13px;line-height:1.6">${i + 1}. ${U.esc(v.stem)}</div>
-            ${v.answer ? `<div style="font-size:12px;color:var(--sub);margin-top:4px">思路：${U.esc(v.answer)}</div>` : ''}
+            ${v.hint
+              ? `<div style="font-size:12px;color:var(--sub);margin-top:4px">提示：${U.esc(v.hint)}</div>`
+              : v.answer ? `<div style="font-size:12px;color:var(--sub);margin-top:4px">思路：${U.esc(v.answer)}</div>` : ''}
           </div>`).join('') + `
           <div style="display:flex;gap:8px;margin-top:10px">
             <button class="btn" style="flex:1;font-size:13px;padding:9px" onclick="App.regenVariants('${q.id}')">换一组</button>
@@ -1227,7 +1460,7 @@ const App = {
         <div class="meta">姓名 __________　日期 ____________</div>
         <div class="print-q">
           <div class="t">原题（第 ${U.esc(q.no || '?')} 题）</div>
-          ${img ? `<img src="${img}">` : `<div class="stem">${U.esc(q.stem)}</div>`}
+          ${img ? `<img src="${img}">` : `<div class="stem">${U.esc(q.stemFull || q.stem)}</div>`}
           <div class="blank"></div>
         </div>
         ${q.variants.map((v, i) => `
@@ -1241,8 +1474,15 @@ const App = {
   },
 
   /* ---------- 复习 ---------- */
-  startReview() {
-    this.state.reviewQueue = this.dueList().map(q => q.id);
+  startReview() { this._startReview(''); },
+
+  /** 只复习某个学生今天到期的题——他一进门就该只看他的 */
+  reviewFor(sid) { this._startReview(sid); },
+
+  _startReview(sid) {
+    const list = sid ? this.dueList().filter(q => q.studentId === sid) : this.dueList();
+    if (sid && !list.length) { U.toast('这个学生今天没有到期的题'); return; }
+    this.state.reviewQueue = list.map(q => q.id);
     this.state.reviewIdx = 0;
     this.state.reviewDone = 0;
     this.go('review');
@@ -1265,7 +1505,7 @@ const App = {
       return `<div class="empty">
         <div class="big">✓</div>
         <p>复习完了，${queue.length} 道里做对 ${st.reviewDone} 道</p>
-        <p style="font-size:13px;color:var(--sub);margin-top:-8px">做对的会往后推 ${REVIEW_GAPS.join('/')} 天，做错的明天再来一次</p>
+        <p style="font-size:13px;color:var(--sub);margin-top:-8px">做对的往后推一档，做错的退回一档；配了上课时间的学生会直接排到下一次课</p>
         <button class="btn primary" onclick="App.go('home')">回首页</button>
       </div>`;
     }
@@ -1320,8 +1560,8 @@ const App = {
       q.reviewLog.push({ date: today, ok: false });
     }
     if (q.status !== 'mastered') {
-      const gap = REVIEW_GAPS[Math.min(q.stage, REVIEW_GAPS.length - 1)];
-      q.nextReview = U.addDays(gap);
+      const stu = this.state.students.find(s => s.id === q.studentId);
+      q.nextReview = this._nextReviewFor(stu, q.stage);
     }
     await DB.put('questions', q);
     st.reviewIdx++;
@@ -1342,6 +1582,17 @@ const App = {
           <option value="">全部学生的待攻克错题（${this.state.questions.filter(q => q.status !== 'mastered').length}）</option>
           ${this.state.students.map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}
         </select>
+        <div class="autoq" style="margin-top:10px">
+          <select class="input" onchange="App.setPaperCount(this.value)">
+            ${[6, 10, 15, 20].map(n => `<option value="${n}" ${this.state.paperCount === n ? 'selected' : ''}>${n} 题</option>`).join('')}
+          </select>
+          <button class="btn" onclick="App.autoPick()">一键出卷</button>
+          <button class="btn ghost" onclick="App.clearSel()" ${selCount ? '' : 'disabled'}>清空</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:7px;font-size:13px;color:var(--sub);margin-top:4px">
+          <input type="checkbox" ${this.state.printAnswer ? 'checked' : ''} onchange="App.togglePrintAnswer(this.checked)">
+          附答案与关键步骤页
+        </label>
       </div>
       <div class="card">
         ${pool.length ? pool.map(q => `
@@ -1366,6 +1617,56 @@ const App = {
     this.state.paperStudentId = v;
     this.state.paperSel.clear();
     this.render();
+  },
+
+  setPaperCount(v) { this.state.paperCount = Number(v) || 10; },
+  togglePrintAnswer(v) { this.state.printAnswer = !!v; },
+  clearSel() { this.state.paperSel.clear(); this.render(); },
+
+  /**
+   * 一键出卷：到期优先 → 差点多的优先 → 同考点最多 2 道保证覆盖面。
+   * 老师每次课前的固定动作是「带一张卷」，不是勾 20 次。
+   */
+  autoPick() {
+    const st = this.state;
+    const today = U.today();
+    const pool = (st.paperStudentId
+      ? st.questions.filter(q => q.studentId === st.paperStudentId)
+      : st.questions).filter(q => q.status !== 'mastered');
+
+    if (!pool.length) { U.toast('没有待攻克的错题', 'err'); return; }
+
+    const want = Number(st.paperCount) || 10;
+    const scored = pool.map(q => {
+      let score = 0;
+      if ((q.nextReview || '') <= today) score += 100;   // 今天到期的最该做
+      score += Math.min(q.wrongCount || 1, 5) * 4;       // 反复错的往前排
+      if ((q.stage || 0) >= 2) score -= 8;               // 已经连对过就别占位置
+      return { q, score };
+    }).sort((a, b) => b.score - a.score);
+
+    const picked = [];
+    const kpUsed = new Map();
+    for (const { q } of scored) {
+      if (picked.length >= want) break;
+      const key = q.kpId || q.kpName || '未分类';
+      const used = kpUsed.get(key) || 0;
+      if (used >= 2) continue;                           // 同考点最多 2 道
+      kpUsed.set(key, used + 1);
+      picked.push(q);
+    }
+    // 考点上限卡住没凑够（比如学生总共就错一个考点），按分数补齐
+    if (picked.length < want) {
+      const have = new Set(picked.map(q => q.id));
+      for (const { q } of scored) {
+        if (picked.length >= want) break;
+        if (!have.has(q.id)) { picked.push(q); have.add(q.id); }
+      }
+    }
+
+    st.paperSel = new Set(picked.map(q => q.id));
+    this.render();
+    U.toast(`已选 ${picked.length} 道，可以直接生成`);
   },
 
   /** 只翻这一行的勾，不重绘整个列表——几百道题时每次勾选都重建列表会很卡 */
@@ -1415,10 +1716,21 @@ const App = {
         ${qs.map((q, i) => `
           <div class="print-q">
             <div class="t">${i + 1}. ${U.esc(q.kpName)}</div>
-            ${imgs[i] ? `<img src="${imgs[i]}">` : `<div class="stem">${U.esc(q.stem)}</div>`}
+            ${imgs[i] ? `<img src="${imgs[i]}">` : `<div class="stem">${U.esc(q.stemFull || q.stem)}</div>`}
             <div class="blank"></div>
           </div>`).join('')}
-      </div>`;
+      </div>
+      ${this.state.printAnswer ? `
+      <div class="print-sheet print-ans">
+        <h2>${U.esc(title)} · 答案与关键步骤</h2>
+        <div class="meta">老师自用，学生做完再对</div>
+        ${qs.map((q, i) => `
+          <div class="ans-q">
+            <b>${i + 1}. ${U.esc(q.kpName)}${q.no ? `（原卷第 ${U.esc(q.no)} 题）` : ''}</b>
+            <div>答案：${q.answer ? U.esc(q.answer) : '识别时没算出来，需要手写'}</div>
+            ${q.solution ? `<div class="sol">关键步骤：${U.esc(q.solution)}</div>` : ''}
+          </div>`).join('')}
+      </div>` : ''}`;
     window.print();
   },
 
@@ -1603,6 +1915,98 @@ const App = {
       .catch(() => U.toast('复制失败，手动选一下吧', 'err'));
   },
 
+  /* ---------- 课后一条微信 ---------- */
+  noteFor(id) {
+    this.state.note.studentId = id;
+    this.state.note.data = null;
+    this.go('note');
+  },
+
+  setNoteStu(v) { this.state.note.studentId = v; this.state.note.data = null; this.render(); },
+  setNoteDays(v) { this.state.note.days = +v; this.state.note.data = null; this.render(); },
+
+  viewNote() {
+    const st = this.state, n = st.note;
+    const stu = st.students.find(s => s.id === n.studentId);
+    const picker = `
+      <div class="card" style="padding:12px">
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <select class="input" onchange="App.setNoteStu(this.value)">
+            <option value="">— 选学生 —</option>
+            ${st.students.map(s => `<option value="${s.id}" ${n.studentId === s.id ? 'selected' : ''}>${U.esc(s.name)}</option>`).join('')}
+          </select>
+          <select class="input" onchange="App.setNoteDays(this.value)">
+            <option value="1" ${n.days === 1 ? 'selected' : ''}>今天这节课</option>
+            <option value="3" ${n.days === 3 ? 'selected' : ''}>最近 3 天</option>
+            <option value="7" ${n.days === 7 ? 'selected' : ''}>最近一周</option>
+          </select>
+        </div>
+        <button class="btn primary block" onclick="App.makeNote()" ${n.studentId && !n.loading ? '' : 'disabled'}>
+          ${n.loading ? '正在写…' : '生成一条'}
+        </button>
+      </div>`;
+
+    if (!stu) return picker + '<div class="empty"><p>先选一个学生</p></div>';
+    if (!n.data) return picker + '<div class="empty"><p>点上面生成，出来直接复制就能发</p></div>';
+
+    return picker + `
+      <div class="notecard">
+        <div class="nc-text" id="noteText">${U.esc(n.data.text)}</div>
+        <p class="nc-hint">${n.data._template
+          ? '这是模板文字（没接模型或生成失败时兜底）。接上模型后会更贴这个学生的实际情况。'
+          : '内容都来自系统里的真实记录，没有编造。发之前顺手改成你平时的语气更好。'}</p>
+      </div>
+      <div class="grid2" style="margin-top:12px">
+        <button class="btn primary" onclick="App.copyNote()">复制去微信</button>
+        <button class="btn" onclick="App.makeNote()">换个说法</button>
+      </div>`;
+  },
+
+  async makeNote() {
+    const st = this.state, n = st.note;
+    const stu = st.students.find(s => s.id === n.studentId);
+    if (!stu) return;
+    n.loading = true;
+    this.render();
+
+    const qs = st.questions.filter(q => q.studentId === stu.id);
+    const from = U.addDays(-n.days + 1);
+    const taught = qs
+      .filter(q => (q.date || '') >= from)
+      .slice(0, 5)
+      .map(q => ({ kpName: q.kpName, reason: q.reason }));
+
+    // 只取最近那一天的复习记录，混进更早的会把「这次做对了」说错
+    let lastDay = '';
+    qs.forEach(q => (q.reviewLog || []).forEach(l => { if (l.date > lastDay) lastDay = l.date; }));
+    let reviewOk = 0, reviewBad = 0;
+    if (lastDay) {
+      qs.forEach(q => (q.reviewLog || []).forEach(l => {
+        if (l.date !== lastDay) return;
+        if (l.ok) reviewOk++; else reviewBad++;
+      }));
+    }
+    const focus = this.aggByKP(qs.filter(q => q.status !== 'mastered'))[0]?.name || '';
+
+    try {
+      n.data = await AI.generateLessonNote({ student: stu, taught, reviewOk, reviewBad, focus });
+    } catch (err) {
+      U.toast(err.message, 'err');
+      n.data = null;
+    } finally {
+      n.loading = false;
+      this.render();
+    }
+  },
+
+  copyNote() {
+    const t = this.state.note.data?.text;
+    if (!t) return;
+    navigator.clipboard.writeText(t)
+      .then(() => U.toast('已复制，粘到微信直接发'))
+      .catch(() => U.toast('复制失败，长按文字自己选一下', 'err'));
+  },
+
   /** 用 canvas 画一张 750 宽的卡片（先试画一遍量高度，再正式画） */
   _reportCanvas() {
     const d = this.state.report.data;
@@ -1759,6 +2163,18 @@ const App = {
       </div>
 
       <div class="card">
+        <p class="card-t">手机传题</p>
+        <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.7">
+          手机拍完、AI 拆好的题直接传到这台电脑，不用导来导去。<br>
+          前提：电脑上跑着 <b>serve.js</b>，手机和电脑连同一个 WiFi。
+        </p>
+        <button class="btn block" style="margin-bottom:10px" onclick="App.showLanUrl()">查手机该输的地址</button>
+        <div id="lanInfo" style="margin-bottom:10px"></div>
+        <button class="btn primary block" onclick="App.pullFromPhone()">收取手机传来的题</button>
+        <p style="font-size:12px;color:#8a9099;margin:10px 0 0;line-height:1.6">手机传来的题会暂存在电脑项目目录的 <b>.inbox.json</b> 里，电脑收取后自动清空。线上网页版（GitHub Pages）没有这个后端，点了会提示失败；那种情况请用下面的「加密仓库」搬数据。</p>
+      </div>
+
+      <div class="card">
         <p class="card-t">数据</p>
         <div class="row"><div class="main"><div class="t">学生 ${this.state.students.length} 人</div><div class="s">错题 ${this.state.questions.length} 道</div></div></div>
         <div style="display:flex;gap:10px;margin-top:12px">
@@ -1816,8 +2232,27 @@ const App = {
       <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.9 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
-  onProviderChange(p) {
-    const preset = AI.PRESETS[p];
+  /** 查手机该访问的局域网地址。线上版没有这个接口，会走 catch */
+  async showLanUrl() {
+    const box = document.getElementById('lanInfo');
+    if (!box) return;
+    box.innerHTML = '<div class="tag">查询中…</div>';
+    try {
+      const res = await fetch('/api/lan', { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error('no backend');
+      const d = await res.json();
+      const list = (d.all && d.all.length) ? d.all : [{ ip: d.ip, name: '' }];
+      box.innerHTML = `
+        <p style="font-size:12px;color:var(--sub);margin:0 0 6px">手机上打开下面任意一条，能打开的那条就是对的：</p>
+        ${list.map(x => `<div class="tag ok" style="display:block;padding:8px 11px;font-size:13px;margin-bottom:6px">
+          http://${U.esc(x.ip)}:${U.esc(d.port)}${x.name ? ` <span style="opacity:.6;font-weight:400">· ${U.esc(x.name)}</span>` : ''}
+        </div>`).join('')}`;
+    } catch (e) {
+      box.innerHTML = '<div class="tag warn" style="padding:9px 12px;font-size:13px">没连上本机后端。要么你在用线上网页版，要么 serve.js 没启动</div>';
+    }
+  },
+
+  onProviderChange(p) {    const preset = AI.PRESETS[p];
     AI.save({ provider: p, baseUrl: preset.baseUrl, model: preset.model, textModel: preset.textModel });
     this.render();
   },
@@ -2136,7 +2571,10 @@ const App = {
     const byId = {};
     (localList || []).forEach(x => { byId[x.id] = x; });
     const out = { toWrite: [], added: 0, updated: 0, kept: 0 };
-    const KEEP = ['image', 'paperId', 'fullImage', 'stem', 'note', 'kpId', 'kpName', 'chapter'];
+    const KEEP = [
+      'image', 'paperId', 'fullImage', 'stem', 'stemFull', 'answer', 'solution',
+      'difficulty', 'reason', 'note', 'kpId', 'kpName', 'chapter', 'lessonWeekday'
+    ];
     (incomingList || []).forEach(raw => {
       if (!raw || !raw.id) return;
       const item = Object.assign({}, raw);
@@ -2150,7 +2588,12 @@ const App = {
       const b = Number(cur.updatedAt) || 0;
       if (a <= b) { out.kept++; return; }
       const merged = Object.assign({}, cur, item);
-      KEEP.forEach(k => { if (!item[k] && cur[k]) merged[k] = cur[k]; });
+      // 只在新值「真的没有」时回填旧值。原来用 !item[k] 判断，会把 0 和 false 也当成空，
+      // difficulty=0、lessonWeekday=0（周日）会被旧值覆盖掉。
+      KEEP.forEach(k => {
+        const v = item[k];
+        if ((v === undefined || v === null || v === '') && cur[k] !== undefined) merged[k] = cur[k];
+      });
       out.toWrite.push(merged);
       out.updated++;
     });

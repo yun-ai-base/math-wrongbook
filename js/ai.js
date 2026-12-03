@@ -160,11 +160,13 @@ const AI = (() => {
       ? '2. 列出卷面上每一道小题（选择、填空、解答都要），逐题标注这一题有没有被判错（红叉、红圈、扣分、划掉的答案、未作答都算错）。判对的也要列出来，wrong 填 false。'
       : '2. 切分出每一道小题，逐题判断是否被批改标记为错误（红叉、红圈、扣分、划掉的答案、未作答）。只返回判为错误的题，判对的不要返回。';
     return [
-      '你是一位中学数学老师的助教。这是一张学生作业或试卷的照片，请完成四件事：',
+      '你是一位中学数学老师的助教。这是一张学生作业或试卷的照片，请完成五件事：',
       '1. 找到卷头的学生姓名（手写或打印），从老师给出的学生名单中匹配最接近的一个；匹配不到就返回识别到的原文。',
       step2,
       '3. 给出每道小题在图片中的大致位置，用归一化坐标 [x, y, w, h]，取值 0 到 1，以图片左上角为原点。这个坐标用于后续裁图，请尽量贴合题目区域（含题号与选项，不含相邻题目）。',
       '4. 为每道小题从候选考点里挑一个最贴切的' + (all ? '；' : '（只对判错的题）') + '判错的题再给出错因分类。',
+      '5. 给出每道题的最终答案 answer；判错的题再给 solution：最关键的一两步怎么走，不超过 100 字，重点说清这类题容易卡在哪里。',
+      '   答案必须自己算准。算不准、题干看不清、或者有多个可能答案，answer 就留空字符串，绝对不要猜一个填上去——老师会直接拿去给学生对答案。',
       '',
       grade ? `这张卷子属于${grade}（深圳），只能从这个年级的考点里选。`
         : mixed ? '这张卷子可能来自初中或高中。请先自己判断学段，只能从该学段对应的考点里选。' : '',
@@ -176,7 +178,8 @@ const AI = (() => {
       '错因只能是这五类之一：' + REASONS.join('、'),
       '',
       '只输出 JSON，不要任何解释和 markdown 代码块，格式：',
-      '{"studentName":"","questions":[{"no":"题号","wrong":true,"kp":"考点名","stem":"题干摘要不超过40字，公式用文字描述","reason":"错因","bbox":[0.05,0.12,0.9,0.15]}]}'
+      '{"studentName":"","questions":[{"no":"1","wrong":true,"kp":"考点名","stem":"题干摘要不超过40字，公式用文字描述","stemFull":"完整题干，保留所有已知条件和最终提问","answer":"最终答案","solution":"关键步骤方向","difficulty":3,"reason":"错因","bbox":[0.05,0.12,0.9,0.15]}]}',
+      'difficulty 取 1 到 5，1 是课本原题水平，5 是压轴题。'
     ].filter(x => x !== '').join('\n');
   }
 
@@ -207,7 +210,11 @@ const AI = (() => {
         wrong: all ? i % 3 !== 2 : true,
         kp: kp ? kp.name : '分式方程及其解法',
         stem: kp ? `这道${kp.name}的题，最后一步算错` : '解方程过程中分母处理有误',
-        reason: all && i % 3 === 2 ? '' : REASONS[i % REASONS.length],
+        stemFull: kp ? `【示例】考查${kp.name}，已知条件与提问见原图` : '解方程并检验',
+        answer: 'x = 2（示例）',
+        solution: '先去分母，常数项也要乘最简公分母，这一步最容易漏',
+        difficulty: 2 + (i % 3),
+        reason: REASONS[i % REASONS.length],
         bbox: [0.06, Math.min(top, 0.85), 0.88, 0.11]
       });
     }
@@ -244,6 +251,7 @@ const AI = (() => {
       return Array.from({ length: count }, (_, i) => ({
         stem: `【示例】${q.kpName} 变式题 ${i + 1}：改变已知条件后求同一个量`,
         answer: '示例答案',
+        hint: '先找相同的解题步骤，再代入新条件',
         _mock: true
       }));
     }
@@ -256,16 +264,19 @@ const AI = (() => {
       '你是一位中学数学老师，正在给出错的学生准备变式训练题。',
       local,
       `考点：${q.kpName}（${q.chapter || ''}）`,
-      `学生原题摘要：${q.stem || '（无文字摘要，请按考点出题）'}`,
+      `原题：${q.stemFull || q.stem || '（无题干，请按考点出题）'}`,
+      q.answer ? `原题答案：${q.answer}` : '',
+      q.solution ? `原题关键步骤：${q.solution}` : '',
       `错因：${q.reason || '未记录'}`,
       '',
       `请出 ${count} 道同考点、同难度的变式题。要求：`,
-      '- 考查同一个知识点和同一个解题方法，只改数字、条件或提问角度',
+      '- 考查同一个知识点和同一个解题方法，只改数字、条件或提问角度，不要换题型',
       '- 不超纲，不使用该年级没学过的工具',
-      '- 每道题给出简短的解题思路（不超过 60 字），不要完整推导',
+      '- 每道题必须给出正确答案 answer（自己算准，算不准就换一道更简单的，不要编）',
+      '- 再给一句解题关键提示 hint（不超过 60 字），不要完整推导',
       '',
-      '只输出 JSON：{"items":[{"stem":"题干","answer":"思路提示"}]}'
-    ].join('\n');
+      '只输出 JSON：{"items":[{"stem":"题干","answer":"正确答案","hint":"关键提示"}]}'
+    ].filter(x => x !== '').join('\n');
     const text = await chat([{ role: 'user', content: prompt }], { json: true, temperature: 0.7 });
     const parsed = parseJSON(text);
     const items = parsed?.items || [];
@@ -329,6 +340,57 @@ const AI = (() => {
         : '每周固定抽 20 分钟，让他把这周的错题口头讲一遍，讲不顺的地方就是要补的地方。',
       _template: true
     };
+  }
+
+  /* ---------------- 课后一条微信 ---------------- */
+  /**
+   * 跟周报不一样：周报是周期聚合的"学情报告"，这个是课后当晚发给家长的一两句话。
+   * 老师真实动作是上完课在微信里跟家长说一声，不是生成一份 PDF。
+   */
+  async function generateLessonNote(payload) {
+    const { student, taught, solved, focus, reviewOk, reviewBad } = payload;
+    if (!ready()) {
+      await new Promise(r => setTimeout(r, 400));
+      return templateNote(payload);
+    }
+    const grade = (typeof gradeStage === 'function' && student.grade) ? gradeStage(student.grade) : 'junior';
+    const prompt = [
+      '你是一位在深圳带学生的数学老师，刚上完一节课，现在要给家长发一条微信。',
+      '',
+      `学生：${student.name}（${student.grade}，${grade === 'senior' ? '高中' : '初中'}）`,
+      taught && taught.length ? `今天课上处理了：${taught.map(t => t.kpName + (t.reason ? `（${t.reason}）` : '')).join('、')}` : '今天课上没有新增错题',
+      reviewOk ? `重做错题做对 ${reviewOk} 道` : '',
+      reviewBad ? `重做还有 ${reviewBad} 道没做对` : '',
+      focus ? `下次要重点盯：${focus}` : '',
+      '',
+      '要求：',
+      '- 像真人发微信，不要小标题、不要分点、不要用"首先其次"这种书面语',
+      '- 3 到 4 句，总共不超过 120 字',
+      '- 说清三件事：今天讲了什么、他哪里弄明白了、下次盯什么',
+      '- 只使用上面给出的事实，不要编造学生的课堂表现和情绪',
+      '- 不要提分数、排名、也不要夸"很聪明"这类空话',
+      '- 称呼用"妈妈/爸爸"这种自然的开头可以省略，直接从内容开始',
+      '',
+      '只输出 JSON：{"text":"整条微信内容"}'
+    ].filter(x => x !== '').join('\n');
+    const text = await chat([{ role: 'user', content: prompt }], { json: true, temperature: 0.7 });
+    const parsed = parseJSON(text);
+    if (!parsed || !parsed.text) return templateNote(payload);
+    return parsed;
+  }
+
+  function templateNote({ student, taught, solved, focus, reviewOk, reviewBad }) {
+    const t = (taught || [])[0];
+    const parts = [];
+    if (t) parts.push(`今天主要是把${t.kpName}这块过了一遍。`);
+    else parts.push('今天这节课没有新的错题进来。');
+    if (reviewOk) parts.push(`上次的错题重做对了 ${reviewOk} 道，说明方法记住了。`);
+    if (reviewBad) parts.push(`还有 ${reviewBad} 道重做还是没通，问题卡在第一步想不出方向。`);
+    // 今天讲的和他最弱的是同一个考点时，别再重复一遍名字，换成说下次怎么练
+    if (focus && (!t || focus !== t.kpName)) parts.push(`下次我重点盯${focus}，您这边不用额外加题。`);
+    else if (focus) parts.push('下次让他把这类题再独立做一遍，确认方法真的稳住了。');
+    else parts.push('下次继续按现在的节奏推进。');
+    return { text: parts.join(''), _template: true };
   }
 
   /* ---------------- 连通测试 ---------------- */
@@ -439,7 +501,7 @@ const AI = (() => {
   }
 
   return {
-    cfg, save, ready, recognize, generateVariants, generateReport,
+    cfg, save, ready, recognize, generateVariants, generateReport, generateLessonNote,
     testConnection, PRESETS, REASONS, chat, parseJSON
   };
 })();
