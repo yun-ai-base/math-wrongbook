@@ -197,7 +197,8 @@ const App = {
       settings: () => this.viewSettings(),
       review: () => this.viewReview(),
       report: () => this.viewReport(),
-      note: () => this.viewNote()
+      note: () => this.viewNote(),
+      schedule: () => this.viewSchedule()
     }[v] || (() => this.viewHome()))();
 
     const titles = {
@@ -210,7 +211,8 @@ const App = {
       settings: ['设置', 'AI 与数据'],
       review: ['今日复习', '按遗忘曲线排的'],
       report: ['家长周报', '生成 → 转发微信'],
-      note: ['课后反馈', '一条能直接发的微信']
+      note: ['课后反馈', '一条能直接发的微信'],
+      schedule: ['上课表', '本周谁什么时候来']
     };
     const [t, s] = titles[v] || titles.home;
     const backView = { review: 'home', report: 'stats', note: 'students' }[v];
@@ -239,6 +241,7 @@ const App = {
       ['home', '首页', '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>'],
       ['capture', '录题', '<rect x="3" y="6" width="18" height="14" rx="2"/><circle cx="12" cy="13" r="3.5"/><path d="M8 6l1.5-2h5L16 6"/>'],
       ['students', '学生', '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 4.5a3 3 0 0 1 0 6"/>'],
+      ['schedule', '课表', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>'],
       ['bank', '错题', '<path d="M4 5h11l5 5v9H4z"/><path d="M8 12h8M8 16h5"/>'],
       ['paper', '组卷', '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>'],
       ['settings', '设置', '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>']
@@ -1061,6 +1064,80 @@ const App = {
         : '<div class="empty"><p>还没有学生</p></div>'}`;
   },
 
+  /* ---------- 上课表 ---------- */
+  /**
+   * 一周课表：按周一到周日排，同一天里按上课时间排序。
+   * 时间没填的排最后并标出来，不挡其它人的课。
+   */
+  viewSchedule() {
+    const st = this.state;
+    if (!st.students.length) {
+      return `<div class="empty"><div class="big">▦</div><p>先添加学生，再给他们排上课时间</p><button class="btn primary" onclick="App.openStudentForm()">添加学生</button></div>`;
+    }
+
+    const today = new Date();
+    const todayWd = today.getDay();
+    const monday = new Date(today);
+    monday.setDate(today.getDate() - ((todayWd + 6) % 7));   // 本周一
+    const labels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    const wds = [1, 2, 3, 4, 5, 6, 0];
+
+    const byDay = wds.map((wd, i) => {
+      const date = new Date(monday);
+      date.setDate(monday.getDate() + i);
+      const list = st.students
+        .filter(s => typeof s.lessonWeekday === 'number' && s.lessonWeekday === wd)
+        .sort((a, b) => {
+          const at = a.lessonTime || '99:99';
+          const bt = b.lessonTime || '99:99';
+          return at.localeCompare(bt) || a.name.localeCompare(b.name, 'zh');
+        });
+      return { wd, label: labels[i], date, isToday: wd === todayWd, list };
+    });
+
+    const unscheduled = st.students.filter(s => typeof s.lessonWeekday !== 'number' || s.lessonWeekday < 0);
+    const total = st.students.length - unscheduled.length;
+    const todayCount = (byDay.find(d => d.isToday)?.list || []).length;
+
+    return `
+      <div class="schedule-sum">
+        <div><b>${total}</b><span>人已排课</span></div>
+        <div><b>${unscheduled.length}</b><span>人未排课</span></div>
+        <div><b>${todayCount}</b><span>今天要来</span></div>
+      </div>
+      <p style="font-size:12px;color:var(--sub);margin:0 0 12px;line-height:1.6">点学生直接进详情。显示「时间未定」的，去学生资料里补一个上课时间就会自动排好。</p>
+
+      ${byDay.map(day => `
+        <div class="daycard ${day.isToday ? 'today' : ''}">
+          <div class="dayhead">
+            <b>${day.label}</b>
+            <span>${day.date.getMonth() + 1}/${day.date.getDate()}</span>
+            ${day.isToday ? '<span class="tag ok">今天</span>' : ''}
+          </div>
+          ${day.list.length ? day.list.map(s => {
+            const b = this._brief(s);
+            return `<div class="lessonrow" onclick="App.viewStudent('${s.id}')">
+              <div class="ltime">${s.lessonTime ? U.esc(s.lessonTime) : '<span style="color:var(--sub);font-size:12px">时间未定</span>'}</div>
+              <div class="lmain">
+                <div class="lname">${U.esc(s.name)}<span>${U.esc(s.grade)}</span></div>
+                <div class="lsub">${b.due.length ? `今天复习 ${b.due.length} 道` : '今天没有到期题'}</div>
+              </div>
+              <div class="arrow">›</div>
+            </div>`;
+          }).join('') : '<div class="dayempty">这天没课</div>'}
+        </div>`).join('')}
+
+      ${unscheduled.length ? `
+        <div class="section-t">还没排课 · ${unscheduled.length} 人</div>
+        <div class="card">${unscheduled.map(s => `
+          <div class="row" onclick="App.openStudentForm('${s.id}')">
+            <div class="avatar">${U.esc(s.name.slice(-2))}</div>
+            <div class="main"><div class="t">${U.esc(s.name)}</div><div class="s">${U.esc(s.grade)} · 点一下排上课时间</div></div>
+            <div class="arrow">›</div>
+          </div>`).join('')}</div>` : ''}
+    `;
+  },
+
   openStudentForm(id) {
     const s = id ? this.state.students.find(x => x.id === id) : null;
     this.modal(`
@@ -1076,6 +1153,7 @@ const App = {
         ${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${s?.lessonWeekday === d ? 'selected' : ''}>每周${U.weekdayName(d)}</option>`).join('')}
       </select>
       <p style="font-size:12px;color:var(--sub);margin:6px 0 0;line-height:1.55">填了以后，他的错题会直接排到下一次课复习，不再按 1/3/7/15/30 天走</p></div>
+      <div class="field"><label>上课时间（可不填）</label><input class="input" type="time" id="f-lessontime" value="${U.esc(s?.lessonTime || '')}"></div>
       <div class="field"><label>备注（可不填）</label><input class="input" id="f-note" value="${U.esc(s?.note || '')}" placeholder="周五晚课 / 基础较弱"></div>
       <div style="display:flex;gap:10px;margin-top:18px">
         ${s ? `<button class="btn danger" onclick="App.delStudent('${s.id}')">删除</button>` : ''}
@@ -1090,10 +1168,12 @@ const App = {
     const note = document.getElementById('f-note').value.trim();
     const wdEl = document.getElementById('f-weekday');
     const lessonWeekday = wdEl ? Number(wdEl.value) : -1;
+    const timeEl = document.getElementById('f-lessontime');
+    const lessonTime = timeEl ? timeEl.value : '';
     if (!name) { U.toast('姓名不能空', 'err'); return; }
     const obj = id
-      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note, lessonWeekday })
-      : { id: U.uid('s'), name, grade, note, lessonWeekday, subject: '数学', createdAt: Date.now() };
+      ? Object.assign({}, this.state.students.find(s => s.id === id), { name, grade, note, lessonWeekday, lessonTime })
+      : { id: U.uid('s'), name, grade, note, lessonWeekday, lessonTime, subject: '数学', createdAt: Date.now() };
     await DB.put('students', obj);
     // 课表变了，之前按旧课表排的题也要一起重排，不然一半按旧日子一半按新日子
     const old = id ? this.state.students.find(s => s.id === id) : null;
