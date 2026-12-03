@@ -517,6 +517,13 @@ const App = {
     return out;
   },
 
+  _hasFutureLesson(stu) {
+    const mode = this._lessonMode(stu);
+    if (mode === 'weekly') return Number.isInteger(Number(stu.lessonWeekday)) && Number(stu.lessonWeekday) >= 0;
+    if (mode === 'dates') return this._normalizeLessons(stu?.lessons).some(l => l.date > U.today());
+    return false;
+  },
+
   _scheduleText(stu) {
     const mode = this._lessonMode(stu);
     if (mode === 'weekly') return `每周${U.weekdayName(stu.lessonWeekday)}上课${stu.lessonTime ? ' ' + stu.lessonTime : ''}`;
@@ -1163,7 +1170,7 @@ const App = {
       return { date, dateStr, label: labels[date.getDay()], isToday: dateStr === todayStr, list };
     });
 
-    const unscheduled = st.students.filter(s => !this._lessonEvents(s, 365).length);
+    const unscheduled = st.students.filter(s => !this._hasFutureLesson(s));
     const total = st.students.length - unscheduled.length;
     const todayCount = st.students.filter(s => this._lessonEvents(s, 0).length).length;
     const rangeText = `${start.getMonth() + 1}/${start.getDate()} – ${byDay[6].date.getMonth() + 1}/${byDay[6].date.getDate()}`;
@@ -1321,7 +1328,6 @@ const App = {
     const lessons = this._normalizeLessons(this._draftLessons);
     if (!name) { U.toast('姓名不能空', 'err'); return; }
     if (lessonMode === 'weekly' && lessonWeekday < 0) { U.toast('选择每周上课日', 'err'); return; }
-    if (lessonMode === 'dates' && !lessons.length) { U.toast('至少添加一个上课日期，或改选「暂不固定」', 'err'); return; }
 
     const old = id ? this.state.students.find(s => s.id === id) : null;
     const obj = id
