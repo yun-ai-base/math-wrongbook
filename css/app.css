@@ -382,3 +382,11 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
   .rc-nums b { font-size: 20px; }
   .qcard .cropbox { max-height: 160px; }
 }
+
+/* 空状态提示 */
+.warnbar {
+  display: flex; align-items: center; gap: 12px;
+  background: #fff8e8; border: 1px solid #ffe2b0; border-radius: 12px;
+  padding: 12px 14px; margin-bottom: 12px;
+}
+.emptymini { background: var(--muted); border-radius: 10px; padding: 14px; margin-top: 4px; }

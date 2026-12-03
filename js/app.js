@@ -261,6 +261,14 @@ const App = {
     if (s.results.length) return this.viewConfirm();
 
     return `
+      ${!s.students.length ? `
+      <div class="warnbar">
+        <div style="flex:1">
+          <div style="font-size:14px;font-weight:500">还没有学生</div>
+          <div style="font-size:12px;color:var(--sub);margin-top:2px">识别出来的错题要挂到学生名下，先建一个</div>
+        </div>
+        <button class="btn primary" style="padding:8px 14px;font-size:14px" onclick="App.openStudentForm()">添加</button>
+      </div>` : ''}
       <div class="dropzone" onclick="App.pickImages()">
         <div style="font-size:30px;opacity:.4;margin-bottom:8px">＋</div>
         <div style="font-size:15px;color:var(--text);font-weight:500">拍照或选图</div>
@@ -334,6 +342,8 @@ const App = {
       const stu = st.students.find(s => s.id === sid);
       const grade = stu?.grade || r.grade;
       const qs = (r.questions || []).filter(q => q.wrong !== false);
+      const junior = st.students.filter(s => !GRADES_SENIOR.includes(s.grade));
+      const senior = st.students.filter(s => GRADES_SENIOR.includes(s.grade));
       const err = r._error ? `<div class="tag red" style="margin-bottom:8px;display:inline-block">识别失败：${U.esc(r._error)}</div>` : '';
 
       return `
@@ -342,11 +352,13 @@ const App = {
           <img src="${r.image}" style="width:44px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--line);flex:none">
           <div style="flex:1;min-width:0">
             ${err}
-            <select class="input" style="padding:9px 10px;font-size:14px" onchange="App.setResultStudent(${ri}, this.value)">
+            ${st.students.length ? `
+            <select class="input" style="padding:9px 10px" onchange="App.setResultStudent(${ri}, this.value)">
               <option value="">— 这张是谁的 —</option>
-              <optgroup label="初中">${st.students.filter(s => !GRADES_SENIOR.includes(s.grade)).map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>
-              <optgroup label="高中">${st.students.filter(s => GRADES_SENIOR.includes(s.grade)).map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>
-            </select>
+              ${junior.length ? `<optgroup label="初中">${junior.map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>` : ''}
+              ${senior.length ? `<optgroup label="高中">${senior.map(s => `<option value="${s.id}" ${sid === s.id ? 'selected' : ''}>${U.esc(s.name)} · ${U.esc(s.grade)}</option>`).join('')}</optgroup>` : ''}
+            </select>`
+            : `<button class="btn primary block" onclick="App.openStudentForm()">还没有学生，先添加一个 →</button>`}
           </div>
         </div>
         <div style="font-size:12px;color:var(--sub);margin-bottom:10px">
@@ -379,7 +391,15 @@ const App = {
               <button class="chip" onclick="App.dropQuestion(${ri},${qi})">不是错题</button>
             </div>
           </div>`;
-        }).join('') : `<p style="font-size:13px;color:var(--sub);margin:0">这张没识别出错题，可以跳过</p>`}
+        }).join('') : `
+          <div class="emptymini">
+            <p style="margin:0 0 4px;font-size:14px;color:var(--text)">这张没识别出错题</p>
+            <p style="margin:0 0 12px;font-size:12px;color:var(--sub);line-height:1.6">${r._error ? U.esc(r._error) : '可能是照片不够清楚、有反光，或者这张卷上本来就没有红笔批改的痕迹'}</p>
+            <div style="display:flex;gap:8px">
+              <button class="btn" style="flex:1" onclick="App.retryOne(${ri})">重新识别</button>
+              <button class="btn primary" style="flex:1" onclick="App.manualAdd(${ri})">手动加一道</button>
+            </div>
+          </div>`}
       </div>`;
     }).join('');
 
@@ -450,6 +470,102 @@ const App = {
       r.questions[qi]._crop = cropped;
       this.render();
     });
+  },
+
+  /** 单张重识别 */
+  async retryOne(ri) {
+    const r = this.state.results[ri];
+    if (!r) return;
+    this.state.parsing = true;
+    this.render();
+    try {
+      const res = await AI.recognize(r.image, {
+        grade: r.grade,
+        studentNames: this.state.students.map(s => s.name)
+      });
+      const qs = res.questions || [];
+      await Promise.all(qs.map(async q => {
+        q._crop = q.bbox ? await Crop.byBox(r.image, q.bbox) : null;
+      }));
+      this.state.results[ri] = Object.assign({}, r, res, {
+        image: r.image, _studentId: r._studentId, questions: qs
+      });
+      U.toast(qs.length ? `识别出 ${qs.length} 道` : '还是没认出来，可以手动加');
+    } catch (e) {
+      U.toast(e.message, 'err');
+    } finally {
+      this.state.parsing = false;
+      this.render();
+    }
+  },
+
+  /** 手动加一道（AI 认不出来时的兜底） */
+  manualAdd(ri) {
+    const r = this.state.results[ri];
+    if (!r) return;
+    this._pendingCrop = null;
+    this._pendingReason = '';
+    this.modal(`
+      <h3>手动加一道</h3>
+      <p class="sheet-sub">AI 认不出来的，你自己框一道，照样入库</p>
+      <div class="field"><label>题号</label>
+        <input class="input" id="mq-no" placeholder="比如 7" inputmode="numeric"></div>
+      <div class="field"><label>题目图</label>
+        <div class="cropbox" id="mq-box" style="height:110px" onclick="App.pickFromPaper(${ri})">
+          <span>点这里，从卷子上框出这道题</span>
+        </div>
+      </div>
+      <div class="field"><label>考点</label>
+        <select class="input" id="mq-kp">${this.kpOptions(null, r.grade)}</select></div>
+      <div class="field"><label>错因</label>
+        <div class="ops" id="mq-reasons">
+          ${AI.REASONS.map(x => `<button class="chip" data-r="${x}" onclick="App.pickReason(this)">${x}</button>`).join('')}
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:18px">
+        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+        <button class="btn primary" style="flex:1" onclick="App.doManualAdd(${ri})">加进去</button>
+      </div>`);
+  },
+
+  pickFromPaper(ri) {
+    const r = this.state.results[ri];
+    Crop.manual(r.image, (cropped) => {
+      this._pendingCrop = cropped;
+      const box = document.getElementById('mq-box');
+      if (box) {
+        box.className = 'cropbox cropped';
+        box.innerHTML = `<img src="${cropped}">`;
+      }
+    });
+  },
+
+  pickReason(el) {
+    const all = el.parentElement.querySelectorAll('.chip');
+    all.forEach(c => c.classList.remove('on', 'red'));
+    if (this._pendingReason === el.dataset.r) {
+      this._pendingReason = '';
+    } else {
+      this._pendingReason = el.dataset.r;
+      el.classList.add('on', 'red');
+    }
+  },
+
+  doManualAdd(ri) {
+    const no = document.getElementById('mq-no').value.trim();
+    const kpId = document.getElementById('mq-kp').value;
+    if (!no) { U.toast('填个题号', 'err'); return; }
+    if (!kpId) { U.toast('选个考点', 'err'); return; }
+    const kp = kpById(kpId);
+    const r = this.state.results[ri];
+    if (!r.questions) r.questions = [];
+    r.questions.push({
+      no, wrong: true, kp: kp.name, reason: this._pendingReason,
+      stem: '手动录入', _crop: this._pendingCrop, _kp: kp
+    });
+    this.closeModal();
+    this.render();
+    U.toast('已加入，选好学生后一起入库');
   },
 
   cancelRecognize() {
