@@ -82,8 +82,10 @@ const DB = (() => {
     return obj;
   }
 
-  function put(store, obj) {
-    stamp(store, obj);
+  function put(store, obj, opt = {}) {
+    // 数据迁移这类不算用户修改的写操作传 { stamp: false }，否则迁移完
+    // 所有题的 updatedAt 都变成「刚刚」，下次增量导出会把全库当成新数据
+    if (opt.stamp !== false) stamp(store, obj);
     return tx(store, 'readwrite').then(s => new Promise((res, rej) => {
       const r = s.put(obj);
       r.onsuccess = () => res(obj);

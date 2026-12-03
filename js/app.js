@@ -1,5 +1,5 @@
 /**
- * 错题系统 · 数学版 v0.6（深圳 · 北师大初中 + 人教A高中）
+ * 错题系统 · 数学版 v0.9（深圳 · 北师大初中 + 人教A高中）
  * 纯前端 + IndexedDB，数据全部留在本机
  */
 const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
@@ -149,7 +149,7 @@ const App = {
         q.kpId = '';
         dropped++;
       }
-      await DB.put('questions', q);
+      await DB.put('questions', q, { stamp: false });
     }
     localStorage.setItem(KEY, VER);
     if (fixed || dropped) {
@@ -486,7 +486,11 @@ const App = {
       const sid = r._studentId || matched?.id || '';
       const stu = st.students.find(s => s.id === sid);
       const grade = stu?.grade || r.grade;
-      const qs = (r.questions || []).filter(q => q.wrong !== false);
+      // 带着原始下标一起筛。原来用筛选后的下标去改错因，
+      // 一旦剔除过一道题，后面所有题的下标就整体错位，点 A 改到 B 上。
+      const list = (r.questions || [])
+        .map((q, oi) => ({ q, oi }))
+        .filter(x => x.q.wrong !== false);
       const junior = st.students.filter(s => !GRADES_SENIOR.includes(s.grade));
       const senior = st.students.filter(s => GRADES_SENIOR.includes(s.grade));
       const err = r._error ? `<div class="tag red" style="margin-bottom:8px;display:inline-block">识别失败：${U.esc(r._error)}</div>` : '';
@@ -507,16 +511,16 @@ const App = {
           </div>
         </div>
         <div style="font-size:12px;color:var(--sub);margin-bottom:10px">
-          ${r._mock ? '<span class="tag warn">示例数据</span> ' : ''}${this._countLine(qs)}
+          ${r._mock ? '<span class="tag warn">示例数据</span> ' : ''}${this._countLine(list.map(x => x.q))}
           ${r.studentName && !matched ? ` · 卷头写着「${U.esc(r.studentName)}」` : ''}
         </div>
 
-        ${qs.length ? qs.map((q, qi) => {
+        ${list.length ? list.map(({ q, oi }) => {
           const kp = q._kp || findKP(q.kp);
           return `
-          <div class="qcard">
+          <div class="qcard" id="qc-${ri}-${oi}">
             <div class="croprow">
-              <div class="cropbox ${q._crop ? 'cropped' : ''}" onclick="App.reframe(${ri},${qi})">
+              <div class="cropbox ${q._crop ? 'cropped' : ''}" onclick="App.reframe(${ri},${oi})">
                 ${q._crop ? `<img src="${q._crop}">` : '<span>识别没给位置，点这里手动框选</span>'}
               </div>
               <div class="cropinfo">
@@ -528,13 +532,13 @@ const App = {
                 <div class="stem">${U.esc(q.stem || '（无摘要）')}</div>
               </div>
             </div>
-            <select class="input" style="font-size:13px;padding:8px 10px;margin:8px 0" onchange="App.setKP(${ri},${qi},this.value)">
+            <select class="input" style="font-size:13px;padding:8px 10px;margin:8px 0" onchange="App.setKP(${ri},${oi},this.value)">
               <option value="">— 选考点 —</option>
               ${this.kpOptions(kp?.id, grade)}
             </select>
             <div class="ops">
-              ${AI.REASONS.map(x => `<button class="chip ${q.reason === x ? 'on red' : ''}" onclick="App.setReason(${ri},${qi},'${x}')">${x}</button>`).join('')}
-              <button class="chip" onclick="App.dropQuestion(${ri},${qi})">不是错题</button>
+              ${AI.REASONS.map(x => `<button class="chip ${q.reason === x ? 'on red' : ''}" data-reason="${x}" onclick="App.setReason(${ri},${oi},'${x}')">${x}</button>`).join('')}
+              <button class="chip" onclick="App.dropQuestion(${ri},${oi})">不是错题</button>
             </div>
           </div>`;
         }).join('') : `
@@ -550,19 +554,30 @@ const App = {
       </div>`;
     }).join('');
 
-    const totalQ = st.results.reduce((n, r) => n + ((r.questions || []).filter(q => q.wrong !== false).length), 0);
-    const noStudent = st.results.some(r => !this._resolvedSid(r));
-
     return `
       ${rows}
+      <div id="confirmFooter">${this._confirmFooter()}</div>
+      <p style="font-size:12px;color:var(--sub);text-align:center;margin-top:12px">点题目小图可以重新框选。AI 只给建议，考点和错因随时能改</p>`;
+  },
+
+  /** 确认台底部的入库按钮，单独抽出来是为了局部刷新时不用重建整页 */
+  _confirmFooter() {
+    const st = this.state;
+    const totalQ = st.results.reduce((n, r) => n + ((r.questions || []).filter(q => q.wrong !== false).length), 0);
+    const noStudent = st.results.some(r => !this._resolvedSid(r));
+    return `
       <div style="display:flex;gap:10px;margin-top:4px">
         <button class="btn" style="flex:1" onclick="App.cancelRecognize()">重来</button>
         ${totalQ
           ? `<button class="btn primary" style="flex:2" onclick="App.saveResults()">确认入库 ${totalQ} 道</button>`
           : `<button class="btn primary" style="flex:2;opacity:.45" disabled>没有可入库的题</button>`}
       </div>
-      ${totalQ && noStudent ? '<p style="font-size:12px;color:var(--danger,#d33);text-align:center;margin-top:8px">还有卷子没选学生，点上面的下拉框选一下</p>' : ''}
-      <p style="font-size:12px;color:var(--sub);text-align:center;margin-top:12px">点题目小图可以重新框选。AI 只给建议，考点和错因随时能改</p>`;
+      ${totalQ && noStudent ? '<p style="font-size:12px;color:var(--danger,#d33);text-align:center;margin-top:8px">还有卷子没选学生，点上面的下拉框选一下</p>' : ''}`;
+  },
+
+  _refreshConfirmFooter() {
+    const box = document.getElementById('confirmFooter');
+    if (box) box.innerHTML = this._confirmFooter();
   },
 
   kpOptions(selectedId, grade) {
@@ -605,15 +620,29 @@ const App = {
     this.state.results[ri].questions[qi]._kp = kpById(kpId);
   },
 
-  setReason(ri, qi, reason) {
-    const q = this.state.results[ri].questions[qi];
+  setReason(ri, oi, reason) {
+    const q = this.state.results[ri].questions[oi];
+    if (!q) return;
     q.reason = q.reason === reason ? '' : reason;
-    this.render();
+    // 只翻这一题按钮的样式。整页重绘会把二十张裁图全部重建、重新解码，明显卡一下
+    const card = document.getElementById(`qc-${ri}-${oi}`);
+    if (!card) return this.render();
+    card.querySelectorAll('.chip[data-reason]').forEach(b => {
+      const on = b.dataset.reason === q.reason;
+      b.classList.toggle('on', on);
+      b.classList.toggle('red', on);
+    });
   },
 
-  dropQuestion(ri, qi) {
-    this.state.results[ri].questions[qi].wrong = false;
-    this.render();
+  dropQuestion(ri, oi) {
+    const r = this.state.results[ri];
+    if (!r || !r.questions[oi]) return;
+    r.questions[oi].wrong = false;
+    const card = document.getElementById(`qc-${ri}-${oi}`);
+    if (card) card.remove();
+    // 这张卷的题全剔掉了，得走一次整页重绘才能显示「这张没识别出错题」的空态
+    if (!(r.questions || []).some(x => x.wrong !== false)) return this.render();
+    this._refreshConfirmFooter();
   },
 
   /** 重新框选单题 */
@@ -769,6 +798,7 @@ const App = {
     const st = this.state;
     let saved = 0, skipped = 0;
     const batch = [];
+    const papers = [];
     const tomorrow = U.addDays(1);
 
     for (const r of st.results) {
@@ -776,6 +806,10 @@ const App = {
       const stu = st.students.find(s => s.id === sid);
       const qs = (r.questions || []).filter(q => q.wrong !== false);
       if (!stu || !qs.length) { skipped += qs.length; continue; }
+      // 整卷原图一张卷只存一份，同卷的题共用 paperId。
+      // 原来每题都复制一份 fullImage，一张卷 15 题就把整卷图存 15 遍。
+      const paperId = r.image ? U.uid('p') : '';
+      if (paperId) papers.push({ id: paperId, image: r.image, createdAt: Date.now() });
       for (const q of qs) {
         const kp = q._kp || findKP(q.kp);
         batch.push({
@@ -783,7 +817,7 @@ const App = {
           studentId: stu.id, studentName: stu.name, grade: stu.grade,
           kpId: kp?.id || '', kpName: kp?.name || (q.kp || '未分类'), chapter: kp?.chapter || '',
           image: q._crop || r.image,
-          fullImage: r.image,
+          paperId,
           no: q.no || '', stem: q.stem || '', reason: q.reason || '',
           status: 'new', wrongCount: 1, source: '作业',
           stage: 0, nextReview: tomorrow,
@@ -804,6 +838,7 @@ const App = {
       );
       return;
     }
+    if (papers.length) await DB.bulk('papers', papers);
     await DB.bulk('questions', batch);
     await this.reload();
     st.results = []; st.shots = [];
@@ -874,7 +909,9 @@ const App = {
     const n = this.state.questions.filter(q => q.studentId === id).length;
     if (!confirm(`删掉这个学生，连同他的 ${n} 道错题一起删，确定？`)) return;
     await DB.del('students', id);
-    for (const q of this.state.questions.filter(q => q.studentId === id)) await DB.del('questions', q.id);
+    const ids = this.state.questions.filter(q => q.studentId === id).map(q => q.id);
+    if (ids.length) await DB.bulkDel('questions', ids);
+    await DB.gcPapers();
     await this.reload();
     this.closeModal();
     this.go('students');
@@ -1085,12 +1122,22 @@ const App = {
       </div>`);
   },
 
-  /** 详情里重新框选，顺手把老数据的整卷图换成单题图 */
-  reframeQuestion(id) {
+  /** 取整卷原图：新数据在 papers 表里，老数据直接存在 fullImage 上 */
+  async paperImage(q) {
+    if (!q) return '';
+    if (q.paperId) {
+      const p = await DB.get('papers', q.paperId);
+      if (p && p.image) return p.image;
+    }
+    return q.fullImage || q.image || '';
+  },
+
+  /** 详情里重新框选，是基于整卷原图重新裁 */
+  async reframeQuestion(id) {
     const q = this.state.questions.find(x => x.id === id);
     if (!q) return;
-    const src = q.fullImage || q.image;
-    if (!q.fullImage) q.fullImage = src;
+    const src = await this.paperImage(q);
+    if (!src) { U.toast('这道题没有整卷原图，只能重新拍', 'err'); return; }
     Crop.manual(src, async (cropped) => {
       q.image = cropped;
       await DB.put('questions', q);
@@ -1138,6 +1185,7 @@ const App = {
   async delQuestion(id) {
     if (!confirm('删除这道错题？')) return;
     await DB.del('questions', id);
+    await DB.gcPapers();
     await this.reload();
     this.closeModal();
     this.render();
@@ -1297,7 +1345,7 @@ const App = {
       </div>
       <div class="card">
         ${pool.length ? pool.map(q => `
-          <div class="wq" style="cursor:pointer" onclick="App.toggleSel('${q.id}')">
+          <div class="wq" id="ps-${q.id}" style="cursor:pointer" onclick="App.toggleSel('${q.id}')">
             <div style="width:24px;flex:none;display:flex;align-items:center">
               <span class="cbox ${this.state.paperSel.has(q.id) ? 'on' : ''}">${this.state.paperSel.has(q.id) ? '✓' : ''}</span>
             </div>
@@ -1307,7 +1355,7 @@ const App = {
             </div>
           </div>`).join('') : '<div class="empty" style="padding:30px 0"><p>没有待攻克的错题</p></div>'}
       </div>
-      <div style="position:sticky;bottom:84px;background:var(--bg);padding:10px 0">
+      <div id="paperBar" style="position:sticky;bottom:84px;background:var(--bg);padding:10px 0">
         <button class="btn primary lg block" onclick="App.doPrint()" ${selCount ? '' : 'disabled'}>
           ${selCount ? `生成重做卷（${selCount} 题）` : '先勾选错题'}
         </button>
@@ -1320,10 +1368,26 @@ const App = {
     this.render();
   },
 
+  /** 只翻这一行的勾，不重绘整个列表——几百道题时每次勾选都重建列表会很卡 */
   toggleSel(id) {
     const s = this.state.paperSel;
     s.has(id) ? s.delete(id) : s.add(id);
-    this.render();
+    const on = s.has(id);
+    const row = document.getElementById(`ps-${id}`);
+    if (row) {
+      const box = row.querySelector('.cbox');
+      if (box) {
+        box.classList.toggle('on', on);
+        box.textContent = on ? '✓' : '';
+      }
+    }
+    const btn = document.querySelector('#paperBar button');
+    if (btn) {
+      btn.disabled = !s.size;
+      btn.textContent = s.size ? `生成重做卷（${s.size} 题）` : '先勾选错题';
+    } else {
+      this.render();
+    }
   },
 
   isMobile() {
@@ -1749,7 +1813,7 @@ const App = {
         <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
       </div>
 
-      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.8 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.9 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
   onProviderChange(p) {
@@ -1899,11 +1963,23 @@ const App = {
     return 'download';
   },
 
-  openVaultExport() {
+  async openVaultExport() {
     if (!Vault.supported) { U.toast('当前环境不支持加密，需 https 或 localhost', 'err'); return; }
     const since = Number(localStorage.getItem('last_export_at') || 0);
     const changed = this.state.questions.filter(q => (Number(q.updatedAt) || 0) > since);
-    const bytes = changed.reduce((a, q) => a + (q.image ? q.image.length * 0.75 : 0) + (q.fullImage ? q.fullImage.length * 0.75 : 0), 0);
+    // 体积按「裁图 + 每卷一份整卷图」算。整卷图现在不跟着题走，同一张卷只算一次
+    const paperMap = {};
+    (await DB.all('papers')).forEach(p => { paperMap[p.id] = p; });
+    const seenPaper = new Set();
+    const bytes = changed.reduce((a, q) => {
+      let n = a + (q.image ? q.image.length * 0.75 : 0);
+      if (q.paperId && !seenPaper.has(q.paperId)) {
+        seenPaper.add(q.paperId);
+        const p = paperMap[q.paperId];
+        if (p && p.image) n += p.image.length * 0.75;
+      }
+      return n;
+    }, 0);
     const sizeTxt = bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1024))}KB`;
     this.modal(`
       <h3>加密导出</h3>
@@ -1949,13 +2025,19 @@ const App = {
         if (!questions.length) { U.toast('自上次导出后没有改动，不用导', 'err'); return; }
       }
       U.toast('正在加密…');
+      // 整卷图存在单独的 papers 表里，备份必须带上，否则导到新设备后没法重新框选。
+      // 增量包只带被引用到的那些，不把整个 papers 表塞进去。
+      const allPapers = await DB.all('papers');
+      const usedIds = new Set(questions.map(q => q.paperId).filter(Boolean));
+      const papers = scope === 'delta' ? allPapers.filter(p => usedIds.has(p.id)) : allPapers;
       const payload = {
         students: this.state.students,
         questions,
+        papers,
         scope,
         since,
         exportedAt: new Date().toISOString(),
-        counts: { students: this.state.students.length, questions: questions.length }
+        counts: { students: this.state.students.length, questions: questions.length, papers: papers.length }
       };
       const sealed = await Vault.seal(payload, p1);
       const blob = new Blob([JSON.stringify(sealed, null, 2)], { type: 'application/json' });
@@ -2011,8 +2093,10 @@ const App = {
       if (merge === 'replace') {
         await DB.clear('students');
         await DB.clear('questions');
+        await DB.clear('papers');
         await DB.bulk('students', data.students);
         await DB.bulk('questions', data.questions);
+        if (data.papers && data.papers.length) await DB.bulk('papers', data.papers);
         await this.reload();
         this.closeModal();
         this.state._pendingVault = null;
@@ -2025,8 +2109,11 @@ const App = {
       const { map } = this._mergeStudents(data.students);
       const stRes = this._mergeByTime(this.state.students, data.students, map);
       const qRes = this._mergeByTime(this.state.questions, data.questions, map);
+      // 先落整卷图，再落题，避免出现「题在、图不在」的中间状态
+      if (data.papers && data.papers.length) await DB.bulk('papers', data.papers);
       await DB.bulk('students', stRes.toWrite);
       await DB.bulk('questions', qRes.toWrite);
+      await DB.gcPapers();
       await this.reload();
       this.closeModal();
       this.state._pendingVault = null;
@@ -2049,7 +2136,7 @@ const App = {
     const byId = {};
     (localList || []).forEach(x => { byId[x.id] = x; });
     const out = { toWrite: [], added: 0, updated: 0, kept: 0 };
-    const KEEP = ['image', 'fullImage', 'stem', 'note', 'kpId', 'kpName', 'chapter'];
+    const KEEP = ['image', 'paperId', 'fullImage', 'stem', 'note', 'kpId', 'kpName', 'chapter'];
     (incomingList || []).forEach(raw => {
       if (!raw || !raw.id) return;
       const item = Object.assign({}, raw);
@@ -2112,7 +2199,14 @@ const App = {
   },
 
   async exportData() {
-    const data = { version: 2, exportedAt: new Date().toISOString(), students: this.state.students, questions: this.state.questions };
+    const papers = await DB.all('papers');
+    const data = {
+      version: 3,
+      exportedAt: new Date().toISOString(),
+      students: this.state.students,
+      questions: this.state.questions,
+      papers
+    };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const how = await this._saveBlob(blob, `错题备份-${U.today()}.json`, '错题备份');
     if (how !== 'cancel') U.toast(how === 'share' ? '已分享备份文件' : '已导出备份');
@@ -2129,6 +2223,7 @@ const App = {
         const data = JSON.parse(await f.text());
         if (!data.students || !data.questions) throw new Error('格式不对');
         if (!confirm(`导入 ${data.students.length} 个学生、${data.questions.length} 道错题？会覆盖同 id 记录`)) return;
+        if (data.papers && data.papers.length) await DB.bulk('papers', data.papers);
         await DB.bulk('students', data.students);
         await DB.bulk('questions', data.questions);
         await this.reload();
@@ -2144,6 +2239,7 @@ const App = {
     if (!confirm('真的确定？数据会全部消失。')) return;
     await DB.clear('students');
     await DB.clear('questions');
+    await DB.clear('papers');
     await this.reload();
     this.go('home');
     U.toast('已清空');
