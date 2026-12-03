@@ -17,6 +17,8 @@ const CORE = ['./manifest.json', './icon-512.png'];
 /** 预缓存：连 index.html 里带版本号的 js/css 一起抓，第一次访问完就能离线用 */
 async function precache() {
   const cache = await caches.open(CACHE);
+  const abs = u => new URL(u, self.location.href).href;
+  const keep = new Set(CORE.map(abs));
   await Promise.all(CORE.map(async u => {
     try { await cache.add(u); } catch (e) { /* 单个资源失败不影响整体 */ }
   }));
@@ -24,15 +26,20 @@ async function precache() {
     const res = await fetch('./index.html', { cache: 'reload' });
     if (!res.ok) return;
     await cache.put('./index.html', res.clone());
+    keep.add(abs('./index.html'));
     const html = await res.text();
     const urls = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css)(?:\?[^"]*)?)"/g)]
-      .map(m => new URL(m[1], self.location.href).href);
+      .map(m => abs(m[1]));
+    urls.forEach(u => keep.add(u));
     await Promise.all(urls.map(async u => {
       try {
         const r = await fetch(u);
         if (r && r.ok) await cache.put(u, r);
       } catch (e) { /* 忽略 */ }
     }));
+    // 每次部署 js/css 都会换 ?v=，旧版本留着没用，顺手清掉免得缓存无限长大
+    const all = await cache.keys();
+    await Promise.all(all.filter(r => !keep.has(r.url)).map(r => cache.delete(r)));
   } catch (e) { /* 首次安装时网络不通，下次访问会补 */ }
 }
 
