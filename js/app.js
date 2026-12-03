@@ -1,5 +1,5 @@
 /**
- * 错题系统 · 数学版 v0.2
+ * 错题系统 · 数学版 v0.6（深圳 · 北师大初中 + 人教A高中）
  * 纯前端 + IndexedDB，数据全部留在本机
  */
 const REVIEW_GAPS = [1, 3, 7, 15, 30];   // 艾宾浩斯复习间隔（天）
@@ -107,6 +107,7 @@ const App = {
   /* ---------- 启动 ---------- */
   async init() {
     await DB.open();
+    await this.migrateKP();
     await this.reload();
     const hv = location.hash.replace('#', '');
     if (hv) this.state.view = hv;
@@ -115,6 +116,40 @@ const App = {
       const v = location.hash.replace('#', '') || 'home';
       if (v !== this.state.view) { this.state.view = v; this.render(); }
     });
+  },
+
+  /**
+   * 知识点树换版本（人教版 → 北师大版）后的数据校正。
+   * 旧记录的 kpId 是按旧树下标生成的，换树后会指向完全不同的考点，
+   * 统计会串组。这里按「章节+考点名」重新校验，对不上就清空 kpId，
+   * 让它退回按考点名分组，宁可不分类也不能分错类。
+   */
+  async migrateKP() {
+    const KEY = 'kp_tree_ver';
+    const VER = 'bsd2024-sz-1';
+    if (localStorage.getItem(KEY) === VER) return;
+    let qs;
+    try { qs = await DB.all('questions'); } catch (e) { return; }
+    let fixed = 0, dropped = 0;
+    for (const q of qs) {
+      if (!q.kpId) continue;
+      const kp = kpById(q.kpId);
+      const same = kp && kp.name === q.kpName && kp.chapter === q.chapter;
+      if (same) continue;
+      const re = findKP(q.kpName || '');
+      if (re) {
+        q.kpId = re.id; q.kpName = re.name; q.chapter = re.chapter;
+        fixed++;
+      } else {
+        q.kpId = '';
+        dropped++;
+      }
+      await DB.put('questions', q);
+    }
+    localStorage.setItem(KEY, VER);
+    if (fixed || dropped) {
+      console.log(`[知识点迁移] 重新归位 ${fixed} 道，降级为未分类 ${dropped} 道`);
+    }
   },
 
   async reload() {
@@ -307,25 +342,59 @@ const App = {
 
   removeShot(i) { this.state.shots.splice(i, 1); this.render(); },
 
+  /** 一张卷子最终算给哪个学生：手动选的 > 卷头姓名匹配 > 全库只有一个学生时默认他 */
+  _resolvedSid(r) {
+    const m = r.studentName ? this.matchStudent(r.studentName) : null;
+    return r._studentId || (m && m.id) || (this.state.students.length === 1 ? this.state.students[0].id : '');
+  },
+
+  /** 识别结果的一句话说明 */
+  _countLine(qs) {
+    if (!qs.length) return '识别出 0 道题';
+    const right = qs.filter(q => q._aiRight).length;
+    return `识别出 ${qs.length} 道题` + (right ? `（其中 ${right} 道 AI 判为做对）` : '');
+  },
+
+  /** 单个学生属于哪个学段：'j' / 's' */
+  _stageOf(stu) {
+    return (stu && GRADES_SENIOR.includes(stu.grade)) ? 's' : 'j';
+  },
+
+  /** 全班学段：学生都同段就给该段，混着不同学段就返回 null（交给 AI 自己判） */
+  _classStage() {
+    const gs = this.state.students.map(s => s.grade).filter(Boolean);
+    if (!gs.length) return null;
+    const hasJ = gs.some(g => !GRADES_SENIOR.includes(g));
+    const hasS = gs.some(g => GRADES_SENIOR.includes(g));
+    if (hasJ && hasS) return null;
+    return hasS ? 's' : 'j';
+  },
+
   async runRecognize() {
     const shots = this.state.shots.slice();
     if (!shots.length) return;
     this.state.parsing = true;
     this.render();
     const names = this.state.students.map(s => s.name);
+    const stage = this._classStage();
+    const fallbackGrade = this.state.students[0]?.grade || '八上';
     const results = [];
     try {
       for (const img of shots) {
-        const grade = this.state.students[0]?.grade || '八上';
         let r;
-        try { r = await AI.recognize(img, { grade, studentNames: names }); }
+        try { r = await AI.recognize(img, { stage, studentNames: names }); }
         catch (err) { r = { studentName: '', questions: [], _error: err.message }; }
         // 逐题裁图
         const qs = (r.questions || []);
         await Promise.all(qs.map(async q => {
           q._crop = q.bbox ? await Crop.byBox(img, q.bbox) : null;
         }));
-        results.push({ image: img, grade, ...r });
+        // 卷头姓名能匹配上就直接绑定学生，省得老师手选
+        const matched = r.studentName ? this.matchStudent(r.studentName) : null;
+        results.push(Object.assign(
+          { image: img, grade: matched?.grade || fallbackGrade, _studentId: matched?.id || '' },
+          r
+        ));
       }
       this.state.results = results;
     } finally {
@@ -362,7 +431,7 @@ const App = {
           </div>
         </div>
         <div style="font-size:12px;color:var(--sub);margin-bottom:10px">
-          ${r._mock ? '<span class="tag warn">示例数据</span> ' : ''}识别出 ${qs.length} 道错题
+          ${r._mock ? '<span class="tag warn">示例数据</span> ' : ''}${this._countLine(qs)}
           ${r.studentName && !matched ? ` · 卷头写着「${U.esc(r.studentName)}」` : ''}
         </div>
 
@@ -378,6 +447,7 @@ const App = {
                 <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
                   <span class="no">第 ${U.esc(q.no || '?')} 题</span>
                   <span class="tag red">错</span>
+                  ${q._aiRight ? '<span class="tag">AI 判为做对</span>' : ''}
                 </div>
                 <div class="stem">${U.esc(q.stem || '（无摘要）')}</div>
               </div>
@@ -394,21 +464,28 @@ const App = {
         }).join('') : `
           <div class="emptymini">
             <p style="margin:0 0 4px;font-size:14px;color:var(--text)">这张没识别出错题</p>
-            <p style="margin:0 0 12px;font-size:12px;color:var(--sub);line-height:1.6">${r._error ? U.esc(r._error) : '可能是照片不够清楚、有反光，或者这张卷上本来就没有红笔批改的痕迹'}</p>
-            <div style="display:flex;gap:8px">
+            <p style="margin:0 0 12px;font-size:12px;color:var(--sub);line-height:1.6">${r._error ? U.esc(r._error) : 'AI 没在卷面上找到红叉、扣分或未作答的痕迹。这张卷子如果确实全对，就不用录；想把整张的题都收进来，点下面那个。'}</p>
+            <div style="display:flex;gap:8px;margin-bottom:8px">
               <button class="btn" style="flex:1" onclick="App.retryOne(${ri})">重新识别</button>
-              <button class="btn primary" style="flex:1" onclick="App.manualAdd(${ri})">手动加一道</button>
+              <button class="btn" style="flex:1" onclick="App.manualAdd(${ri})">手动加一道</button>
             </div>
+            <button class="btn primary block" onclick="App.recognizeAll(${ri})">整卷录进来 · 不看红叉，把每道题都列出来</button>
           </div>`}
       </div>`;
     }).join('');
+
+    const totalQ = st.results.reduce((n, r) => n + ((r.questions || []).filter(q => q.wrong !== false).length), 0);
+    const noStudent = st.results.some(r => !this._resolvedSid(r));
 
     return `
       ${rows}
       <div style="display:flex;gap:10px;margin-top:4px">
         <button class="btn" style="flex:1" onclick="App.cancelRecognize()">重来</button>
-        <button class="btn primary" style="flex:2" onclick="App.saveResults()">确认入库</button>
+        ${totalQ
+          ? `<button class="btn primary" style="flex:2" onclick="App.saveResults()">确认入库 ${totalQ} 道</button>`
+          : `<button class="btn primary" style="flex:2;opacity:.45" disabled>没有可入库的题</button>`}
       </div>
+      ${totalQ && noStudent ? '<p style="font-size:12px;color:var(--danger,#d33);text-align:center;margin-top:8px">还有卷子没选学生，点上面的下拉框选一下</p>' : ''}
       <p style="font-size:12px;color:var(--sub);text-align:center;margin-top:12px">点题目小图可以重新框选。AI 只给建议，考点和错因随时能改</p>`;
   },
 
@@ -479,8 +556,9 @@ const App = {
     this.state.parsing = true;
     this.render();
     try {
+      const stu = this.state.students.find(s => s.id === r._studentId);
       const res = await AI.recognize(r.image, {
-        grade: r.grade,
+        stage: stu ? this._stageOf(stu) : this._classStage(),
         studentNames: this.state.students.map(s => s.name)
       });
       const qs = res.questions || [];
@@ -491,6 +569,39 @@ const App = {
         image: r.image, _studentId: r._studentId, questions: qs
       });
       U.toast(qs.length ? `识别出 ${qs.length} 道` : '还是没认出来，可以手动加');
+    } catch (e) {
+      U.toast(e.message, 'err');
+    } finally {
+      this.state.parsing = false;
+      this.render();
+    }
+  },
+
+  /** 整卷录入：不管有没有红叉，把卷面上每道题都列出来（用于整份作业都要收的情况） */
+  async recognizeAll(ri) {
+    const r = this.state.results[ri];
+    if (!r) return;
+    this.state.parsing = true;
+    this.render();
+    try {
+      const stu = this.state.students.find(s => s.id === r._studentId);
+      const res = await AI.recognize(r.image, {
+        stage: stu ? this._stageOf(stu) : this._classStage(),
+        studentNames: this.state.students.map(s => s.name),
+        all: true
+      });
+      const qs = res.questions || [];
+      await Promise.all(qs.map(async q => {
+        q._crop = q.bbox ? await Crop.byBox(r.image, q.bbox) : null;
+      }));
+      // 整卷模式下 AI 判为做对的题也先收进来，标个角标，老师可以逐题剔除
+      qs.forEach(q => {
+        if (q.wrong === false) { q._aiRight = true; q.wrong = true; }
+      });
+      this.state.results[ri] = Object.assign({}, r, res, {
+        image: r.image, _studentId: r._studentId, questions: qs
+      });
+      U.toast(qs.length ? `列出 ${qs.length} 道题，可以逐题剔除` : '整卷也没认出来，只能手动加', qs.length ? 'ok' : 'err');
     } catch (e) {
       U.toast(e.message, 'err');
     } finally {
@@ -1400,9 +1511,10 @@ const App = {
       </div>
 
       <div class="card">
-        <p class="card-t">知识点覆盖</p>
-        <div class="row"><div class="main"><div class="t">初中</div><div class="s">六册 · 人教版</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 'j').length} 个考点</span></div>
-        <div class="row"><div class="main"><div class="t">高中</div><div class="s">必修 + 选必 · 人教 A 版</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 's').length} 个考点</span></div>
+        <p class="card-t">知识点覆盖 · ${CURRICULUM.region}</p>
+        <div class="row"><div class="main"><div class="t">初中</div><div class="s">六册 · ${CURRICULUM.junior}</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 'j').length} 个考点</span></div>
+        <div class="row"><div class="main"><div class="t">高中</div><div class="s">必修 + 选必 · ${CURRICULUM.senior}</div></div><span class="tag blue">${KP_LIST.filter(k => k.stage === 's').length} 个考点</span></div>
+        <p style="font-size:12px;color:var(--sub);margin:12px 0 0;line-height:1.6">${CURRICULUM.exam}。章节顺序按北师大版排，跟你手上教材一致。</p>
       </div>
 
       <div class="card">
@@ -1410,7 +1522,7 @@ const App = {
         <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
       </div>
 
-      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.2 · 初中 + 高中 · 数据本地存储</p>`;
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.6 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
   onProviderChange(p) {

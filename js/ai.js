@@ -94,15 +94,28 @@ const AI = (() => {
   }
 
   /* ---------------- 卷面识别 ---------------- */
-  function buildPrompt(grade, students) {
-    const kps = (typeof kpByGrade === 'function' ? kpByGrade(grade) : []).map(k => `${k.chapter}/${k.name}`);
+  /** 按学段取考点池：'j' 初中 / 's' 高中 / 其他值取全部 */
+  function kpPool(stage) {
+    if (typeof KP_LIST === 'undefined') return [];
+    if (stage === 'j' || stage === 's') return KP_LIST.filter(k => k.stage === stage);
+    return KP_LIST.slice();
+  }
+
+  function buildPrompt(stage, students, all) {
+    const pool = kpPool(stage);
+    const kps = pool.map(k => `${k.chapter}/${k.name}`);
+    const mixed = (stage !== 'j' && stage !== 's');
+    const step2 = all
+      ? '2. 列出卷面上每一道小题（选择、填空、解答都要），逐题标注这一题有没有被判错（红叉、红圈、扣分、划掉的答案、未作答都算错）。判对的也要列出来，wrong 填 false。'
+      : '2. 切分出每一道小题，逐题判断是否被批改标记为错误（红叉、红圈、扣分、划掉的答案、未作答）。只返回判为错误的题，判对的不要返回。';
     return [
       '你是一位中学数学老师的助教。这是一张学生作业或试卷的照片，请完成四件事：',
       '1. 找到卷头的学生姓名（手写或打印），从老师给出的学生名单中匹配最接近的一个；匹配不到就返回识别到的原文。',
-      '2. 切分出每一道小题，逐题判断是否被批改标记为错误（红叉、红圈、扣分、划掉的答案、未作答）。',
+      step2,
       '3. 给出每道小题在图片中的大致位置，用归一化坐标 [x, y, w, h]，取值 0 到 1，以图片左上角为原点。这个坐标用于后续裁图，请尽量贴合题目区域（含题号与选项，不含相邻题目）。',
-      '4. 对判为错误的题，从候选考点里挑一个最贴切的，并给出错因分类。',
+      '4. 为每道小题从候选考点里挑一个最贴切的' + (all ? '；' : '（只对判错的题）') + '判错的题再给出错因分类。',
       '',
+      mixed ? '这张卷子可能来自初中或高中。请先自己判断学段，只能从该学段对应的考点里选。' : '',
       '学生名单：' + (students || []).join('、'),
       '',
       '候选考点（只能从这里选，必须原样返回考点名）：',
@@ -112,16 +125,16 @@ const AI = (() => {
       '',
       '只输出 JSON，不要任何解释和 markdown 代码块，格式：',
       '{"studentName":"","questions":[{"no":"题号","wrong":true,"kp":"考点名","stem":"题干摘要不超过40字，公式用文字描述","reason":"错因","bbox":[0.05,0.12,0.9,0.15]}]}'
-    ].join('\n');
+    ].filter(x => x !== '').join('\n');
   }
 
-  async function callVision(imageDataUrl, grade, studentNames) {
+  async function callVision(imageDataUrl, stage, studentNames, all) {
     const c = cfg();
     const text = await chat([{
       role: 'user',
       content: [
         { type: 'image_url', image_url: { url: imageDataUrl } },
-        { type: 'text', text: buildPrompt(grade, studentNames) }
+        { type: 'text', text: buildPrompt(stage, studentNames, all) }
       ]
     }], { temperature: 0.1, model: c.model });
     const parsed = parseJSON(text);
@@ -129,33 +142,33 @@ const AI = (() => {
     return parsed;
   }
 
-  function mock(grade, studentNames = []) {
-    const pool = (typeof kpByGrade === 'function' ? kpByGrade(grade) : []).slice(0, 60);
+  function mock(stage, studentNames = [], all = false) {
+    const pool = kpPool(stage).slice(0, 60);
     const pick = () => pool[Math.floor(Math.random() * pool.length)];
-    const n = 2 + Math.floor(Math.random() * 2);
+    const n = all ? 6 : 2 + Math.floor(Math.random() * 2);
     const qs = [];
     for (let i = 0; i < n; i++) {
       const kp = pick();
-      const top = 0.12 + i * 0.16;
+      const top = 0.08 + i * 0.13;
       qs.push({
-        no: String(5 + i * 2),
-        wrong: true,
+        no: String(i + 1),
+        wrong: all ? i % 3 !== 2 : true,
         kp: kp ? kp.name : '分式方程及其解法',
         stem: kp ? `这道${kp.name}的题，最后一步算错` : '解方程过程中分母处理有误',
-        reason: REASONS[i % REASONS.length],
-        bbox: [0.06, top, 0.88, 0.13]
+        reason: all && i % 3 === 2 ? '' : REASONS[i % REASONS.length],
+        bbox: [0.06, Math.min(top, 0.85), 0.88, 0.11]
       });
     }
     const name = studentNames.length ? studentNames[Math.floor(Math.random() * studentNames.length)] : '';
     return { studentName: name, questions: qs, _mock: true };
   }
 
-  async function recognize(imageDataUrl, { grade = '八上', studentNames = [] } = {}) {
+  async function recognize(imageDataUrl, { stage = null, studentNames = [], all = false } = {}) {
     if (!ready()) {
       await new Promise(r => setTimeout(r, 600));
-      return mock(grade, studentNames);
+      return mock(stage, studentNames, all);
     }
-    return callVision(imageDataUrl, grade, studentNames);
+    return callVision(imageDataUrl, stage, studentNames, all);
   }
 
   /* ---------------- 变式题 ---------------- */
@@ -168,8 +181,14 @@ const AI = (() => {
         _mock: true
       }));
     }
+    const isSenior = (typeof gradeStage === 'function' && q.grade) ? gradeStage(q.grade) === 'senior' : false;
+    const cur = (typeof CURRICULUM === 'object') ? CURRICULUM : null;
+    const local = isSenior
+      ? `这是深圳的高中学生（教材${cur ? cur.senior : '人教 A 版'}），难度对标广东高考。`
+      : `这是深圳的初中学生（教材${cur ? cur.junior : '北师大版'}），深圳中考数学满分 100 分，题型和难度按深圳中考来。`;
     const prompt = [
       '你是一位中学数学老师，正在给出错的学生准备变式训练题。',
+      local,
       `考点：${q.kpName}（${q.chapter || ''}）`,
       `学生原题摘要：${q.stem || '（无文字摘要，请按考点出题）'}`,
       `错因：${q.reason || '未记录'}`,
@@ -195,10 +214,15 @@ const AI = (() => {
       await new Promise(r => setTimeout(r, 400));
       return templateReport(payload);
     }
+    const isSeniorR = (typeof gradeStage === 'function' && student.grade) ? gradeStage(student.grade) === 'senior' : false;
+    const curR = (typeof CURRICULUM === 'object')
+      ? `深圳${isSeniorR ? CURRICULUM.senior : CURRICULUM.junior}`
+      : '';
     const prompt = [
       '你是一位中学数学老师，要给家长写一段学情反馈。语气要像一个认真负责但不夸张的老师，说事实、给方法。',
       '',
       `学生：${student.name}（${student.grade}）`,
+      curR ? `教材：${curR}，考点按这个版本的叫法和进度理解` : '',
       `周期：${period}`,
       `本期新增错题 ${added} 道，已攻克 ${mastered} 道，待攻克 ${pending} 道`,
       `薄弱考点：${weakPoints.map(w => `${w.name}（${w.count}题）`).join('、') || '暂无明显集中'}`,
