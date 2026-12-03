@@ -54,7 +54,20 @@ const DB = (() => {
     }));
   }
 
+  /**
+   * 写入时统一盖时间戳，多设备合并靠它判断谁更新。
+   * 只有 students / questions 需要，meta 是配置不算数据。
+   */
+  function stamp(store, obj) {
+    if (store !== 'students' && store !== 'questions') return obj;
+    if (!obj || typeof obj !== 'object') return obj;
+    obj.updatedAt = Date.now();
+    if (!obj.createdAt) obj.createdAt = obj.updatedAt;
+    return obj;
+  }
+
   function put(store, obj) {
+    stamp(store, obj);
     return tx(store, 'readwrite').then(s => new Promise((res, rej) => {
       const r = s.put(obj);
       r.onsuccess = () => res(obj);

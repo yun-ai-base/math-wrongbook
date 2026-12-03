@@ -161,6 +161,9 @@ const App = {
     qs.forEach(q => {
       if (!q.reviewLog) q.reviewLog = [];
       if (typeof q.stage !== 'number') q.stage = 0;
+      // 时间戳是后加的字段，老记录没有。用创建时间兜底，最差也要给 1，
+      // 否则增量导出会把「从没同步过」的老数据当成「没有变化」全部漏掉。
+      if (!q.updatedAt) q.updatedAt = Number(q.createdAt) || 1;
       if (!q.nextReview) {
         const base = new Date((q.date || U.today()) + 'T00:00:00');
         base.setDate(base.getDate() + 1);
@@ -1559,6 +1562,8 @@ const App = {
   viewSettings() {
     const c = AI.cfg();
     const preset = AI.PRESETS[c.provider] || {};
+    const lastExport = Number(localStorage.getItem('last_export_at') || 0);
+    const pending = this.state.questions.filter(q => (Number(q.updatedAt) || 0) > lastExport).length;
     return `
       <div class="card">
         <p class="card-t">AI 识别</p>
@@ -1604,7 +1609,10 @@ const App = {
           <button class="btn" style="flex:1" onclick="App.importData()">导入备份</button>
         </div>
         <button class="btn danger block" style="margin-top:10px" onclick="App.clearAll()">清空全部数据</button>
-        <p style="font-size:12px;color:var(--sub);margin:10px 0 0">数据存在这台电脑的浏览器里。换电脑、清缓存前先导出。</p>
+        <p style="font-size:12px;color:var(--sub);margin:10px 0 0;line-height:1.65">
+          数据存在<b>这台设备</b>的浏览器里，和别的手机、电脑互不相通。<br>
+          上次导出：${this._fmtWhen(lastExport)}${pending ? `，之后改动 <b>${pending}</b> 道` : '，没有新改动'}
+        </p>
       </div>
 
       <div class="card">
@@ -1621,14 +1629,18 @@ const App = {
       </div>
 
       <div class="card">
-        <p class="card-t">加密备份</p>
-        <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.6">
-          把全部数据加密成一个文件，AES-256-GCM，密钥只在你脑子里。文件可以丢网盘、私有仓库、微信文件传输助手，换设备导入就恢复。
+        <p class="card-t">手机 ⇄ 电脑</p>
+        <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.65">
+          两台设备各存各的。要互通就靠这个加密包搬一次：<b>新的一台先导全量，之后只导变化</b>。合并时按修改时间取新的，不会盖掉你后来改的东西。
         </p>
         <div class="grid2" style="gap:10px">
-          <button class="btn primary" onclick="App.openVaultExport()">加密导出</button>
+          <button class="btn primary" onclick="App.openVaultExport()">导出加密包</button>
           <button class="btn" onclick="App.openVaultImport()">导入加密包</button>
         </div>
+        <p style="font-size:12px;color:var(--sub);margin:10px 0 0;line-height:1.65">
+          手机上点导出会直接弹系统分享，选隔空投送、微信或存到文件都行，不用去文件夹里翻。<br>
+          口令丢了数据就解不开，没有找回。
+        </p>
         ${Vault.supported ? '' : '<p style="font-size:12px;color:var(--danger);margin:10px 0 0">当前环境不支持 Web Crypto，需要 https 或 localhost</p>'}
       </div>
 
@@ -1764,8 +1776,42 @@ const App = {
   },
 
   /* ---------- 加密仓库 ---------- */
+  /** 时间戳 → 人话，用于「上次导出」这类的显示 */
+  _fmtWhen(ts) {
+    if (!ts) return '从未';
+    const d = new Date(Number(ts));
+    const now = new Date();
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  },
+
+  /** 把 Blob 交给系统分享面板；不支持就退回下载 */
+  async _saveBlob(blob, filename, title) {
+    try {
+      const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: title || filename });
+        return 'share';
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return 'cancel';
+      // 分享通道被拒就退回下载，不让用户卡住
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    return 'download';
+  },
+
   openVaultExport() {
     if (!Vault.supported) { U.toast('当前环境不支持加密，需 https 或 localhost', 'err'); return; }
+    const since = Number(localStorage.getItem('last_export_at') || 0);
+    const changed = this.state.questions.filter(q => (Number(q.updatedAt) || 0) > since);
+    const bytes = changed.reduce((a, q) => a + (q.image ? q.image.length * 0.75 : 0) + (q.fullImage ? q.fullImage.length * 0.75 : 0), 0);
+    const sizeTxt = bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1024))}KB`;
     this.modal(`
       <h3>加密导出</h3>
       <p class="sheet-sub">口令丢了数据就解不开，没有找回这回事。想清楚再设。</p>
@@ -1773,11 +1819,17 @@ const App = {
         <input class="input" type="password" id="vp1" autocomplete="new-password" placeholder="至少 8 位，长一点更好"></div>
       <div class="field"><label>再输一次</label>
         <input class="input" type="password" id="vp2" autocomplete="new-password"></div>
-      <div id="vp-hint" style="font-size:12px;color:var(--sub);margin:-4px 0 16px;min-height:18px"></div>
-      <div style="display:flex;gap:10px">
-        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
-        <button class="btn primary" style="flex:1" onclick="App.doVaultExport()">加密导出</button>
-      </div>`);
+      <div id="vp-hint" style="font-size:12px;color:var(--sub);margin:-4px 0 14px;min-height:18px"></div>
+      <div class="grid2" style="gap:10px">
+        <button class="btn" onclick="App.doVaultExport('all')">导出全部</button>
+        <button class="btn primary" onclick="App.doVaultExport('delta')">仅导变化</button>
+      </div>
+      <p style="font-size:12px;color:var(--sub);margin:12px 0 4px;line-height:1.65">
+        上次导出：${this._fmtWhen(since)}<br>
+        之后改动 <b>${changed.length}</b> 道，约 ${changed.length ? sizeTxt : '0KB'}<br>
+        另一台设备必须已经导过一次完整数据，否则只导变化会缺东西。
+      </p>
+      <button class="btn ghost block" style="margin-top:12px" onclick="App.closeModal()">取消</button>`);
     setTimeout(() => {
       const el = document.getElementById('vp1');
       if (!el) return;
@@ -1791,28 +1843,35 @@ const App = {
     }, 40);
   },
 
-  async doVaultExport() {
+  async doVaultExport(scope = 'all') {
     const p1 = document.getElementById('vp1').value;
     const p2 = document.getElementById('vp2').value;
     if (p1.length < 8) { U.toast('口令至少 8 位', 'err'); return; }
     if (p1 !== p2) { U.toast('两次输入不一致', 'err'); return; }
     try {
+      const since = Number(localStorage.getItem('last_export_at') || 0);
+      let questions = this.state.questions;
+      if (scope === 'delta') {
+        questions = questions.filter(q => (Number(q.updatedAt) || 0) > since);
+        if (!questions.length) { U.toast('自上次导出后没有改动，不用导', 'err'); return; }
+      }
       U.toast('正在加密…');
       const payload = {
         students: this.state.students,
-        questions: this.state.questions,
+        questions,
+        scope,
+        since,
         exportedAt: new Date().toISOString(),
-        counts: { students: this.state.students.length, questions: this.state.questions.length }
+        counts: { students: this.state.students.length, questions: questions.length }
       };
       const sealed = await Vault.seal(payload, p1);
       const blob = new Blob([JSON.stringify(sealed, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `错题库-加密-${U.today()}.vault.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      const name = `错题-${scope === 'delta' ? '增量' : '全量'}-${U.today()}.vault.json`;
+      const how = await this._saveBlob(blob, name, '错题同步包');
+      if (how === 'cancel') return;
+      localStorage.setItem('last_export_at', String(Date.now()));
       this.closeModal();
-      U.toast(`已加密导出 ${payload.counts.questions} 道错题`);
+      U.toast(how === 'share' ? `已分享 ${questions.length} 道` : `已导出 ${questions.length} 道`);
     } catch (err) {
       U.toast('导出失败：' + err.message, 'err');
     }
@@ -1861,29 +1920,61 @@ const App = {
         await DB.clear('questions');
         await DB.bulk('students', data.students);
         await DB.bulk('questions', data.questions);
-      } else {
-        // 两台设备各自建的同名学生 id 不同，直接按 id 合并会让同一个人裂成两个，
-        // 错题也跟着裂开。这里先按「姓名+年级」把外来学生映射到本地学生再写。
-        const { map, toWrite } = this._mergeStudents(data.students);
-        const nameOf = {};
-        this.state.students.forEach(s => { nameOf[s.id] = s.name; });
-        toWrite.forEach(s => { nameOf[s.id] = s.name; });
-        const qs = (data.questions || []).map(q => {
-          const nid = map[q.studentId];
-          if (!nid) return q;
-          return Object.assign({}, q, { studentId: nid, studentName: nameOf[nid] || q.studentName });
-        });
-        await DB.bulk('students', toWrite);
-        await DB.bulk('questions', qs);
+        await this.reload();
+        this.closeModal();
+        this.state._pendingVault = null;
+        this.render();
+        U.toast(`已替换为 ${data.students.length} 人、${data.questions.length} 道`);
+        return;
       }
+      // 合并：两台设备各自建的同名学生 id 不同，先按「姓名+年级」归一，
+      // 再按 updatedAt 比新旧，避免手机上的修改被电脑的旧版盖掉。
+      const { map } = this._mergeStudents(data.students);
+      const stRes = this._mergeByTime(this.state.students, data.students, map);
+      const qRes = this._mergeByTime(this.state.questions, data.questions, map);
+      await DB.bulk('students', stRes.toWrite);
+      await DB.bulk('questions', qRes.toWrite);
       await this.reload();
       this.closeModal();
       this.state._pendingVault = null;
       this.render();
-      U.toast(`已导入 ${data.students.length} 人、${data.questions.length} 道错题`);
+      const parts = [];
+      if (qRes.added) parts.push(`新增 ${qRes.added} 道`);
+      if (qRes.updated) parts.push(`更新 ${qRes.updated} 道`);
+      if (stRes.added) parts.push(`新增 ${stRes.added} 人`);
+      U.toast(parts.length ? '已合并：' + parts.join('，') : '没有新内容，本地已是最新');
     } catch (err) {
       U.toast(err.message, 'err');
     }
+  },
+
+  /**
+   * 按 id + updatedAt 合并：外来记录比本地新才覆盖。
+   * 覆盖时保留本地有、外来为空的字段（图片没跟着传过来的情况很常见）。
+   */
+  _mergeByTime(localList, incomingList, idMap) {
+    const byId = {};
+    (localList || []).forEach(x => { byId[x.id] = x; });
+    const out = { toWrite: [], added: 0, updated: 0, kept: 0 };
+    const KEEP = ['image', 'fullImage', 'stem', 'note', 'kpId', 'kpName', 'chapter'];
+    (incomingList || []).forEach(raw => {
+      if (!raw || !raw.id) return;
+      const item = Object.assign({}, raw);
+      if (idMap) {
+        if (idMap[item.id]) item.id = idMap[item.id];
+        if (item.studentId && idMap[item.studentId]) item.studentId = idMap[item.studentId];
+      }
+      const cur = byId[item.id];
+      if (!cur) { out.toWrite.push(item); out.added++; return; }
+      const a = Number(item.updatedAt) || 0;
+      const b = Number(cur.updatedAt) || 0;
+      if (a <= b) { out.kept++; return; }
+      const merged = Object.assign({}, cur, item);
+      KEEP.forEach(k => { if (!item[k] && cur[k]) merged[k] = cur[k]; });
+      out.toWrite.push(merged);
+      out.updated++;
+    });
+    return out;
   },
 
   /**
@@ -1927,15 +2018,11 @@ const App = {
     if (this._importResolver) { this._importResolver(mode); this._importResolver = null; }
   },
 
-  exportData() {
+  async exportData() {
     const data = { version: 2, exportedAt: new Date().toISOString(), students: this.state.students, questions: this.state.questions };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `错题备份-${U.today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-    U.toast('已导出');
+    const how = await this._saveBlob(blob, `错题备份-${U.today()}.json`, '错题备份');
+    if (how !== 'cancel') U.toast(how === 'share' ? '已分享备份文件' : '已导出备份');
   },
 
   importData() {
