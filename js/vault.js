@@ -79,5 +79,5 @@ const Vault = (() => {
     return Math.min(3, s);
   }
 
-  return { seal, open, strength, supported: !!(window.crypto && window.crypto.subtle) };
+  return { seal, open, strength, supported: !!(window.crypto && window.crypto.subtle), _derive: deriveKey, _b64: b64, _unb64: unb64 };
 })();

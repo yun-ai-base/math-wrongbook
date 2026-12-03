@@ -22,6 +22,88 @@ const App = {
     variantLoading: false
   },
 
+  /* ---------- 应用锁定 ---------- */
+  showLockScreen() {
+    document.getElementById('root').innerHTML = `
+      <div class="lockwrap">
+        <div class="lockcard">
+          <div class="locklogo">∑</div>
+          <h2>错题本</h2>
+          <p class="locksub">输入口令解锁</p>
+          <input class="input" type="password" id="lockpw" autocomplete="off" placeholder="口令" style="margin-bottom:12px">
+          <button class="btn primary lg block" onclick="App.tryUnlock()">解锁</button>
+          <p class="locknote">忘了口令数据不会丢，但进不来。可以清掉浏览器数据，再从加密备份导入。</p>
+        </div>
+      </div>`;
+    setTimeout(() => {
+      const el = document.getElementById('lockpw');
+      if (el) {
+        el.focus();
+        el.onkeydown = (e) => { if (e.key === 'Enter') App.tryUnlock(); };
+      }
+    }, 50);
+  },
+
+  async tryUnlock() {
+    const el = document.getElementById('lockpw');
+    const pw = el ? el.value : '';
+    if (!pw) return;
+    const ok = await Lock.verify(pw);
+    if (!ok) {
+      U.toast('口令不对', 'err');
+      if (el) { el.value = ''; el.focus(); }
+      return;
+    }
+    await App.init();
+  },
+
+  openLockOn() {
+    if (!Vault.supported) { U.toast('当前环境不支持加密', 'err'); return; }
+    this.modal(`
+      <h3>开启应用锁定</h3>
+      <p class="sheet-sub">以后每次打开这个网页，要先输口令才能进</p>
+      <div class="field"><label>口令</label><input class="input" type="password" id="lp1" autocomplete="new-password"></div>
+      <div class="field"><label>再输一次</label><input class="input" type="password" id="lp2" autocomplete="new-password"></div>
+      <div style="display:flex;gap:10px;margin-top:18px">
+        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+        <button class="btn primary" style="flex:1" onclick="App.doLockOn()">开启</button>
+      </div>`);
+  },
+
+  async doLockOn() {
+    const p1 = document.getElementById('lp1').value;
+    const p2 = document.getElementById('lp2').value;
+    if (p1.length < 4) { U.toast('口令至少 4 位', 'err'); return; }
+    if (p1 !== p2) { U.toast('两次输入不一致', 'err'); return; }
+    try {
+      await Lock.setPassword(p1);
+      this.closeModal();
+      this.render();
+      U.toast('已开启，下次打开要输口令');
+    } catch (err) { U.toast(err.message, 'err'); }
+  },
+
+  openLockOff() {
+    this.modal(`
+      <h3>关闭锁定</h3>
+      <p class="sheet-sub">输一下当前口令确认是你本人</p>
+      <div class="field"><label>口令</label><input class="input" type="password" id="lp0" autocomplete="off"></div>
+      <div style="display:flex;gap:10px;margin-top:18px">
+        <button class="btn" style="flex:1" onclick="App.closeModal()">取消</button>
+        <button class="btn danger" style="flex:1" onclick="App.doLockOff()">关闭锁定</button>
+      </div>`);
+  },
+
+  async doLockOff() {
+    const pw = document.getElementById('lp0').value;
+    const ok = await Lock.verify(pw);
+    if (!ok) { U.toast('口令不对', 'err'); return; }
+    Lock.disable();
+    this.closeModal();
+    this.render();
+    U.toast('已关闭锁定');
+  },
+
   /* ---------- 启动 ---------- */
   async init() {
     await DB.open();
@@ -1167,7 +1249,20 @@ const App = {
       </div>
 
       <div class="card">
-        <p class="card-t">加密仓库</p>
+        <p class="card-t">应用锁定</p>
+        <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.6">
+          ${Lock.isEnabled()
+            ? '已开启。每次打开这个网页要先输口令。'
+            : '没开。开了以后别人打开你的浏览器，得先过口令这一关。'}
+        </p>
+        ${Lock.isEnabled()
+          ? '<button class="btn block" onclick="App.openLockOff()">关闭锁定</button>'
+          : '<button class="btn block" onclick="App.openLockOn()">开启锁定</button>'}
+        <p style="font-size:12px;color:#8a9099;margin:10px 0 0;line-height:1.6">这是界面锁，数据在浏览器里仍是明文。挡得住顺手点开的人，挡不住会开 F12 的人。</p>
+      </div>
+
+      <div class="card">
+        <p class="card-t">加密备份</p>
         <p style="font-size:13px;color:var(--sub);margin:0 0 12px;line-height:1.6">
           把全部数据加密成一个文件，AES-256-GCM，密钥只在你脑子里。文件可以丢网盘、私有仓库、微信文件传输助手，换设备导入就恢复。
         </p>
@@ -1429,4 +1524,7 @@ const App = {
 };
 
 window.App = App;
-document.addEventListener('DOMContentLoaded', () => App.init());
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof Lock !== 'undefined' && Lock.isEnabled()) App.showLockScreen();
+  else App.init();
+});
