@@ -18,12 +18,12 @@ const AI = (() => {
     deepseek: {
       name: 'DeepSeek（最便宜）', baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-flash', textModel: 'deepseek-flash',
-      hint: 'V4.1 Flash 原生多模态，一个模型同时干视觉和文本。单图最多算 384 tokens，输入 1 元/百万，一张卷子不到半分钱'
+      hint: 'V4.1 Flash 原生多模态，一个模型同时干视觉和文本。一张卷子约一两分钱，比通义便宜一个数量级'
     },
     qwen: {
       name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
       model: 'qwen-vl-max-latest', textModel: 'qwen-plus',
-      hint: '阿里云百炼申请。视觉 qwen-vl-max 拆卷更稳但贵，一张约 3 分钱，是 DeepSeek 的几十倍'
+      hint: '阿里云百炼申请。视觉 qwen-vl-max 拆卷更稳，一张约 3 分钱，比 DeepSeek 贵一倍多。切题切歪了值得换来对比一次'
     },
     zhipu: {
       name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
