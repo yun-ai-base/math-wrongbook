@@ -7,18 +7,23 @@ const AI = (() => {
   const CFG_KEY = 'ai_config';
 
   const DEFAULTS = {
-    provider: 'qwen',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-vl-max-latest',
-    textModel: 'qwen-plus',
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    textModel: 'deepseek-flash',
     apiKey: ''
   };
 
   const PRESETS = {
+    deepseek: {
+      name: 'DeepSeek（最便宜）', baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash', textModel: 'deepseek-flash',
+      hint: 'V4.1 Flash 原生多模态，一个模型同时干视觉和文本。单图最多算 384 tokens，输入 1 元/百万，一张卷子不到半分钱'
+    },
     qwen: {
       name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
       model: 'qwen-vl-max-latest', textModel: 'qwen-plus',
-      hint: '阿里云百炼申请。视觉 qwen-vl-max 单张约 3 分钱，文本 qwen-plus 出变式题每道不到 1 分'
+      hint: '阿里云百炼申请。视觉 qwen-vl-max 拆卷更稳但贵，一张约 3 分钱，是 DeepSeek 的几十倍'
     },
     zhipu: {
       name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',

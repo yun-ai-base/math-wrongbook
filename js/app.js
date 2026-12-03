@@ -1240,7 +1240,7 @@ const App = {
           <div class="field"><label>文本模型</label><input class="input" id="s-textmodel" value="${U.esc(c.textModel || '')}"></div>
         </div>
         <button class="btn primary block" onclick="App.saveAICfg()">保存</button>
-        <p style="font-size:12px;color:var(--sub);margin:10px 0 0">视觉模型拆卷，文本模型出变式题和写周报。同一家服务商填一个 Key 就行。</p>
+        <p style="font-size:12px;color:var(--sub);margin:10px 0 0;line-height:1.6">视觉模型拆卷，文本模型出变式题和写周报。<br>DeepSeek 一个模型全包，一张卷子不到半分钱；通义 VL 拆卷更稳但贵几十倍。先用 DeepSeek 试，不准再换。</p>
       </div>
 
       <div class="card">
