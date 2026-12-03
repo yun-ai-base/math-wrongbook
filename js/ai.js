@@ -1,6 +1,6 @@
 /**
  * AI 层
- * 支持 OpenAI 兼容协议的视觉模型与文本模型（通义千问 / 智谱 GLM / 豆包 / 任意自建）
+ * 支持 OpenAI 兼容协议的视觉模型与文本模型（DeepSeek / 通义千问 / 智谱 GLM / 豆包 / 任意自建）
  * 未填 API Key 时全部走 mock，保证界面可以先跑通
  */
 const AI = (() => {
@@ -67,7 +67,16 @@ const AI = (() => {
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`模型返回 ${res.status}：${errText.slice(0, 160)}`);
+      let detail = errText.slice(0, 200);
+      try {
+        const j = JSON.parse(errText);
+        detail = j?.error?.message || j?.message || j?.error?.code || j?.error || detail;
+      } catch (e) { /* 不是 JSON 就保留原文 */ }
+      detail = String(detail)
+        .replace(/\s*\(request_id:[^)]*\)/ig, '')
+        .replace(/\s*\(trace id:[^)]*\)/ig, '')
+        .trim();
+      throw new Error(`模型返回 ${res.status}：${detail}`);
     }
     const data = await res.json();
     const content = data?.choices?.[0]?.message?.content;
@@ -231,5 +240,106 @@ const AI = (() => {
     };
   }
 
-  return { cfg, save, ready, recognize, generateVariants, generateReport, PRESETS, REASONS, chat, parseJSON };
+  /* ---------------- 连通测试 ---------------- */
+
+  /** 生成一张画着三位数字的测试图，用来验证视觉通路 */
+  function makeTestImage() {
+    const cv = document.createElement('canvas');
+    cv.width = 360;
+    cv.height = 140;
+    const c = cv.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, 360, 140);
+    c.fillStyle = '#111111';
+    c.font = 'bold 92px "Courier New", monospace';
+    c.fillText('742', 66, 106);
+    c.strokeStyle = '#e5484d';
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(270, 40); c.lineTo(312, 86);
+    c.moveTo(312, 40); c.lineTo(270, 86);
+    c.stroke();
+    return cv.toDataURL('image/png');
+  }
+
+  /** 把报错翻译成人话 */
+  function diagnose(msg) {
+    const m = String(msg).toLowerCase();
+    if (m.includes('401') || m.includes('unauthorized') || m.includes('invalid api key') || m.includes('authentication')) {
+      return 'API Key 不对或已过期，去服务商后台重新复制一个';
+    }
+    if (m.includes('403') || m.includes('forbidden')) {
+      return 'Key 有效但没权限，可能这个模型需要单独开通';
+    }
+    if (m.includes('404') || m.includes('model_not_found') || m.includes('does not exist') || m.includes('not found')) {
+      return '模型名不对，检查「模型」输入框里的名字是不是服务商文档里的原名';
+    }
+    if (m.includes('429') || m.includes('rate limit') || m.includes('quota') || m.includes('insufficient')) {
+      return '额度用完或者请求太频繁，去后台看下余额';
+    }
+    if (m.includes('400') && (m.includes('image') || m.includes('content') || m.includes('multimodal'))) {
+      return '这个模型不接受图片输入，换一个带视觉能力的模型';
+    }
+    if (m.includes('timeout') || m.includes('failed to fetch') || m.includes('network')) {
+      return '连不上服务器，检查网络，或者这个接口在国内需要代理';
+    }
+    return '';
+  }
+
+  /**
+   * 连通测试：先测文本，再测视觉（带一张真图）
+   * @returns {text:{ok,ms,reply,error,hint}, vision:{ok,ms,reply,error,hint}, meta}
+   */
+  async function testConnection() {
+    const c = cfg();
+    const out = {
+      meta: { provider: c.provider, model: c.model, textModel: c.textModel, baseUrl: c.baseUrl },
+      text: null,
+      vision: null
+    };
+
+    // 1) 文本通路
+    let t0 = Date.now();
+    try {
+      const reply = await chat(
+        [{ role: 'user', content: '只回复两个字：正常' }],
+        { temperature: 0, model: c.textModel || c.model }
+      );
+      out.text = { ok: true, ms: Date.now() - t0, reply: String(reply).trim().slice(0, 60) };
+    } catch (e) {
+      out.text = { ok: false, ms: Date.now() - t0, error: e.message, hint: diagnose(e.message) };
+      out.vision = { ok: false, ms: 0, error: '文本都没通，先修好上面这条', hint: '' };
+      return out;
+    }
+
+    // 2) 视觉通路
+    t0 = Date.now();
+    try {
+      const img = makeTestImage();
+      const reply = await chat([{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: img } },
+          { type: 'text', text: '图里有三个手写数字和一个红色标记。请只回复那三个数字。' }
+        ]
+      }], { temperature: 0, model: c.model });
+      const said = String(reply).trim().slice(0, 60);
+      out.vision = {
+        ok: said.includes('742'),
+        ms: Date.now() - t0,
+        reply: said,
+        error: said.includes('742') ? '' : '模型能返回内容，但没读对图里的数字',
+        hint: said.includes('742') ? '' : '视觉能力可能不够，拆卷时容易认错，建议换通义 VL 对比'
+      };
+      if (out.vision.ok) out.vision.error = '';
+    } catch (e) {
+      out.vision = { ok: false, ms: Date.now() - t0, error: e.message, hint: diagnose(e.message) };
+    }
+    return out;
+  }
+
+  return {
+    cfg, save, ready, recognize, generateVariants, generateReport,
+    testConnection, PRESETS, REASONS, chat, parseJSON
+  };
 })();

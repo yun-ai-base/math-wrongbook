@@ -1355,8 +1355,12 @@ const App = {
           <div class="field"><label>视觉模型</label><input class="input" id="s-model" value="${U.esc(c.model)}"></div>
           <div class="field"><label>文本模型</label><input class="input" id="s-textmodel" value="${U.esc(c.textModel || '')}"></div>
         </div>
-        <button class="btn primary block" onclick="App.saveAICfg()">保存</button>
-        <p style="font-size:12px;color:var(--sub);margin:10px 0 0;line-height:1.6">视觉模型拆卷，文本模型出变式题和写周报。<br>DeepSeek 一个模型全包，一张卷子不到半分钱；通义 VL 拆卷更稳但贵几十倍。先用 DeepSeek 试，不准再换。</p>
+        <div class="grid2" style="gap:10px">
+          <button class="btn primary" onclick="App.saveAICfg()">保存</button>
+          <button class="btn" onclick="App.runTest()">测试连接</button>
+        </div>
+        <div id="aitest"></div>
+        <p style="font-size:12px;color:var(--sub);margin:12px 0 0;line-height:1.6">测试会先让文本模型回一句话，再发一张写着 742 的图看它能不能读出来。<br>DeepSeek 一个模型全包，一张卷子不到半分钱；通义 VL 拆卷更稳但贵几十倍。</p>
       </div>
 
       <div class="card">
@@ -1423,6 +1427,99 @@ const App = {
     });
     U.toast('已保存');
     this.render();
+  },
+
+  /** 连通测试：测的就是你输入框里现在写的东西，不用先点保存 */
+  async runTest() {
+    const box = document.getElementById('aitest');
+    if (!box || this._testing) return;
+
+    const key = document.getElementById('s-key').value.trim();
+    const model = document.getElementById('s-model').value.trim();
+    const textModel = document.getElementById('s-textmodel').value.trim();
+
+    if (!key) {
+      box.innerHTML = '<div class="aitest"><div class="at-row"><span class="at-dot bad">!</span>' +
+        '<div class="at-body"><div class="at-top"><span class="at-name">还没填 Key</span></div>' +
+        '<div class="at-msg bad">先把 API Key 贴进来，再点测试。</div></div></div></div>';
+      return;
+    }
+    if (!model) {
+      box.innerHTML = '<div class="aitest"><div class="at-row"><span class="at-dot bad">!</span>' +
+        '<div class="at-body"><div class="at-top"><span class="at-name">还没填视觉模型</span></div>' +
+        '<div class="at-msg bad">模型名留空就没法拍照识别。DeepSeek 填 deepseek-flash。</div></div></div></div>';
+      return;
+    }
+
+    // 静默落盘，让「测的」和「存的」是同一份，避免测完还留个旧 Key
+    AI.save({ apiKey: key, model, textModel });
+
+    this._testing = true;
+    const c = AI.cfg();
+    box.innerHTML = `<div class="aitest">
+      <div class="at-head">${this._testHead(c)}<br>${U.esc(c.baseUrl)}</div>
+      <div class="at-row"><span class="at-dot wait"></span><div class="at-body"><div class="at-top"><span class="at-name">文本通路</span></div><div class="at-msg">等模型回一句话…</div></div></div>
+      <div class="at-row"><span class="at-dot wait"></span><div class="at-body"><div class="at-top"><span class="at-name">视觉通路</span></div><div class="at-msg">排队中</div></div></div>
+    </div>`;
+
+    let r;
+    try {
+      r = await AI.testConnection();
+    } catch (e) {
+      r = { meta: c, text: { ok: false, ms: 0, error: e.message, hint: '' }, vision: { ok: false, ms: 0, error: '未执行', hint: '' } };
+    }
+    this._testing = false;
+
+    const holder = document.getElementById('aitest');
+    if (!holder) return; // 用户中途切走了
+    holder.innerHTML = this._testHTML(r);
+  },
+
+  _testHead(m) {
+    const same = (m.textModel || m.model) === m.model;
+    const models = same
+      ? `模型 <b>${U.esc(m.model || '')}</b>`
+      : `视觉 <b>${U.esc(m.model || '')}</b> · 文本 <b>${U.esc(m.textModel || '')}</b>`;
+    return `测试对象 <b>${U.esc(m.provider || '')}</b> · ${models}`;
+  },
+
+  _testHTML(r) {
+    const row = (name, d) => {
+      const ok = d && d.ok;
+      const ms = d && d.ms ? (d.ms < 1000 ? `${d.ms}ms` : `${(d.ms / 1000).toFixed(1)}s`) : '';
+      const msg = !d ? '未执行'
+        : ok ? (d.reply ? `回：${U.esc(d.reply)}` : '通')
+        : U.esc(d.error || '失败');
+      return `<div class="at-row">
+        <span class="at-dot ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✕'}</span>
+        <div class="at-body">
+          <div class="at-top"><span class="at-name">${name}</span><span class="at-ms">${ms}</span></div>
+          <div class="at-msg ${ok ? '' : 'bad'}">${msg}</div>
+          ${d && d.hint ? `<div class="at-hint">${U.esc(d.hint)}</div>` : ''}
+        </div>
+      </div>`;
+    };
+
+    let verdict, bad = false;
+    const t = r.text || {}, v = r.vision || {};
+    if (!t.ok) {
+      bad = true;
+      verdict = '文本就不通，问题在 Key、接口地址或网络，跟模型认不认图无关。先把上面这条解决。';
+    } else if (v.ok) {
+      verdict = '两条通路都通了。可以去拍照试真卷子了。';
+    } else if (String(v.error || '').includes('没读对')) {
+      verdict = '文本通、也能收图，但读不准图里的数字。拆卷容易切歪，识别完记得逐题核对，或者换通义 VL 再试一次对比。';
+    } else {
+      bad = true;
+      verdict = '文本通，视觉不通。多半是这个模型不支持图片输入，或者模型名写成了纯文本版。';
+    }
+
+    return `<div class="aitest">
+      <div class="at-head">${this._testHead(r.meta || {})}<br>${U.esc((r.meta || {}).baseUrl || '')}</div>
+      ${row('文本通路', r.text)}
+      ${row('视觉通路', r.vision)}
+      <div class="at-final ${bad ? 'bad' : ''}">${verdict}</div>
+    </div>`;
   },
 
   /* ---------- 加密仓库 ---------- */

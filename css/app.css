@@ -389,4 +389,38 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
   background: #fff8e8; border: 1px solid #ffe2b0; border-radius: 12px;
   padding: 12px 14px; margin-bottom: 12px;
 }
-.emptymini { background: var(--muted); border-radius: 10px; padding: 14px; margin-top: 4px; }
+.emptymini { background: var(--bg); border-radius: 10px; padding: 14px; margin-top: 4px; }
+
+/* 模型连通测试 */
+.aitest { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.at-head {
+  background: var(--bg); padding: 9px 12px; font-size: 11px; color: var(--sub);
+  line-height: 1.5; overflow-wrap: anywhere; border-bottom: 1px solid var(--line);
+}
+.at-head b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.at-row { display: flex; align-items: flex-start; gap: 9px; padding: 11px 12px; border-bottom: 1px dashed var(--line); }
+.at-row:last-child { border-bottom: 0; }
+.at-dot {
+  flex: 0 0 16px; width: 16px; height: 16px; border-radius: 50%; margin-top: 1px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; color: #fff; font-weight: 700;
+}
+.at-dot.ok { background: var(--ok); }
+.at-dot.bad { background: var(--danger); }
+.at-dot.wait { background: #c9ced6; animation: atpulse 1s infinite; }
+@keyframes atpulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+.at-body { flex: 1; min-width: 0; }
+.at-top { display: flex; align-items: baseline; gap: 8px; }
+.at-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.at-ms { font-size: 11px; color: var(--sub); margin-left: auto; }
+.at-msg { font-size: 12px; color: var(--sub); margin-top: 3px; line-height: 1.55; overflow-wrap: anywhere; }
+.at-msg.bad { color: var(--danger); }
+.at-hint {
+  font-size: 12px; color: var(--warn); background: var(--warn-soft);
+  border-radius: 7px; padding: 7px 9px; margin-top: 7px; line-height: 1.55;
+}
+.at-final {
+  padding: 11px 12px; font-size: 12px; line-height: 1.6;
+  background: var(--primary-soft); color: var(--primary); font-weight: 500;
+}
+.at-final.bad { background: var(--danger-soft); color: var(--danger); }
