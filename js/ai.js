@@ -136,17 +136,26 @@ const AI = (() => {
   }
 
   /* ---------------- 卷面识别 ---------------- */
-  /** 按学段取考点池：'j' 初中 / 's' 高中 / 其他值取全部 */
-  function kpPool(stage) {
+  /**
+   * 取考点池。
+   * 知道年级就只喂这个年级（七上 44 个、八上 46 个），比整个学段 231 个准得多；
+   * 不知道年级才退回学段，再不知道就给全库让模型自己判。
+   */
+  function kpPool(stage, grade) {
     if (typeof KP_LIST === 'undefined') return [];
+    if (grade && typeof kpByGrade === 'function') {
+      const g = kpByGrade(grade);
+      if (g && g.length) return g;
+    }
     if (stage === 'j' || stage === 's') return KP_LIST.filter(k => k.stage === stage);
     return KP_LIST.slice();
   }
 
-  function buildPrompt(stage, students, all) {
-    const pool = kpPool(stage);
+  function buildPrompt(stage, students, all, grade) {
+    const pool = kpPool(stage, grade);
     const kps = pool.map(k => `${k.chapter}/${k.name}`);
-    const mixed = (stage !== 'j' && stage !== 's');
+    // 指定了年级就不用让模型自己判学段
+    const mixed = !grade && (stage !== 'j' && stage !== 's');
     const step2 = all
       ? '2. 列出卷面上每一道小题（选择、填空、解答都要），逐题标注这一题有没有被判错（红叉、红圈、扣分、划掉的答案、未作答都算错）。判对的也要列出来，wrong 填 false。'
       : '2. 切分出每一道小题，逐题判断是否被批改标记为错误（红叉、红圈、扣分、划掉的答案、未作答）。只返回判为错误的题，判对的不要返回。';
@@ -157,7 +166,8 @@ const AI = (() => {
       '3. 给出每道小题在图片中的大致位置，用归一化坐标 [x, y, w, h]，取值 0 到 1，以图片左上角为原点。这个坐标用于后续裁图，请尽量贴合题目区域（含题号与选项，不含相邻题目）。',
       '4. 为每道小题从候选考点里挑一个最贴切的' + (all ? '；' : '（只对判错的题）') + '判错的题再给出错因分类。',
       '',
-      mixed ? '这张卷子可能来自初中或高中。请先自己判断学段，只能从该学段对应的考点里选。' : '',
+      grade ? `这张卷子属于${grade}（深圳），只能从这个年级的考点里选。`
+        : mixed ? '这张卷子可能来自初中或高中。请先自己判断学段，只能从该学段对应的考点里选。' : '',
       '学生名单：' + (students || []).join('、'),
       '',
       '候选考点（只能从这里选，必须原样返回考点名）：',
@@ -170,13 +180,13 @@ const AI = (() => {
     ].filter(x => x !== '').join('\n');
   }
 
-  async function callVision(imageDataUrl, stage, studentNames, all, signal) {
+  async function callVision(imageDataUrl, stage, studentNames, all, signal, grade) {
     const c = cfg();
     const text = await chat([{
       role: 'user',
       content: [
         { type: 'image_url', image_url: { url: imageDataUrl } },
-        { type: 'text', text: buildPrompt(stage, studentNames, all) }
+        { type: 'text', text: buildPrompt(stage, studentNames, all, grade) }
       ]
     }], { temperature: 0.1, model: c.model, signal });
     const parsed = parseJSON(text);
@@ -184,8 +194,8 @@ const AI = (() => {
     return parsed;
   }
 
-  function mock(stage, studentNames = [], all = false) {
-    const pool = kpPool(stage).slice(0, 60);
+  function mock(stage, studentNames = [], all = false, grade = null) {
+    const pool = kpPool(stage, grade).slice(0, 60);
     const pick = () => pool[Math.floor(Math.random() * pool.length)];
     const n = all ? 6 : 2 + Math.floor(Math.random() * 2);
     const qs = [];
@@ -205,17 +215,17 @@ const AI = (() => {
     return { studentName: name, questions: qs, _mock: true };
   }
 
-  async function recognize(imageDataUrl, { stage = null, studentNames = [], all = false, signal } = {}) {
+  async function recognize(imageDataUrl, { stage = null, studentNames = [], all = false, signal, grade = null } = {}) {
     if (!ready()) {
       await new Promise(r => setTimeout(r, 600));
-      return mock(stage, studentNames, all);
+      return mock(stage, studentNames, all, grade);
     }
     // 一张卷子认一次可能要几十秒，偶发网络抖动不该让老师手动重来
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (signal && signal.aborted) { const e = new Error('已取消'); e.cancelled = true; throw e; }
       try {
-        return await callVision(imageDataUrl, stage, studentNames, all, signal);
+        return await callVision(imageDataUrl, stage, studentNames, all, signal, grade);
       } catch (e) {
         if (e.cancelled) throw e;
         lastErr = e;

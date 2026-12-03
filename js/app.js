@@ -12,7 +12,8 @@ const App = {
     shots: [],
     results: [],
     parsing: false,
-    bankFilter: { studentId: '', status: '', kpId: '' },
+    bankFilter: { studentId: '', status: '', kpId: '', q: '' },
+    bankLimit: 30,
     paperSel: new Set(),
     paperStudentId: '',
     reviewQueue: null,
@@ -21,7 +22,8 @@ const App = {
     report: { studentId: '', days: 7, data: null, loading: false },
     variantLoading: false,
     statsScope: 'pending',   // pending 只看待攻克 / all 含已掌握
-    cleanPrint: true         // 打印重做卷时淡化红笔/蓝笔批改痕迹
+    cleanPrint: true,        // 打印重做卷时淡化红笔/蓝笔批改痕迹
+    captureStudentId: ''     // 拍照前指定的学生：决定 AI 只喂哪个年级的考点
   },
 
   /* ---------- 应用锁定 ---------- */
@@ -316,6 +318,7 @@ const App = {
         </div>
         <button class="btn primary" style="padding:8px 14px;font-size:14px" onclick="App.openStudentForm()">添加</button>
       </div>` : ''}
+      ${s.students.length ? this._captureStudentPicker() : ''}
       <div class="dropzone" onclick="App.pickImages()">
         <div style="font-size:30px;opacity:.4;margin-bottom:8px">＋</div>
         <div style="font-size:15px;color:var(--text);font-weight:500">拍照或选图</div>
@@ -338,6 +341,34 @@ const App = {
           ? '已接入 <span class="tag ok">' + U.esc(AI.cfg().model) + '</span>，会同时给出每题的位置框，入库存的就是单题裁图'
           : '未接入模型，识别返回示例数据。到<a href="#settings" onclick="App.go(\'settings\')">设置</a>里填一个 API Key 就能自动拆卷、自动裁图。'}</p>
       </div>`;
+  },
+
+  /** 拍照前先选学生：知道年级就能只喂该年级 40~50 个考点，比整个学段 231 个准得多 */
+  _captureStudentPicker() {
+    const s = this.state;
+    const sel = s.captureStudentId;
+    const stu = s.students.find(x => x.id === sel);
+    const junior = s.students.filter(x => !GRADES_SENIOR.includes(x.grade));
+    const senior = s.students.filter(x => GRADES_SENIOR.includes(x.grade));
+    const opt = arr => arr.map(x => `<option value="${x.id}" ${sel === x.id ? 'selected' : ''}>${U.esc(x.name)} · ${U.esc(x.grade)}</option>`).join('');
+    const poolSize = stu ? kpByGrade(stu.grade).length : 0;
+    return `
+      <div class="card" style="padding:12px;margin-bottom:12px">
+        <div style="font-size:12px;color:var(--sub);margin-bottom:7px">这张卷是谁的</div>
+        <select class="input" onchange="App.setCaptureStudent(this.value)">
+          <option value="">— 不指定，按全班学段猜 —</option>
+          ${junior.length ? `<optgroup label="初中">${opt(junior)}</optgroup>` : ''}
+          ${senior.length ? `<optgroup label="高中">${opt(senior)}</optgroup>` : ''}
+        </select>
+        <p style="font-size:12px;color:var(--sub);margin:8px 0 0;line-height:1.55">${stu
+          ? `已选 <b style="color:var(--text)">${U.esc(stu.name)}</b>（${U.esc(stu.grade)}），只喂这 ${poolSize} 个考点`
+          : '不选也能认，但候选考点是整个学段（初中 231 个），标签容易打偏'}</p>
+      </div>`;
+  },
+
+  setCaptureStudent(v) {
+    this.state.captureStudentId = v;
+    this.render();
   },
 
   pickImages() { document.getElementById('fileInput').click(); },
@@ -391,8 +422,11 @@ const App = {
     this.state.parsingNote = '';
     this.render();
     const names = this.state.students.map(s => s.name);
-    const stage = this._classStage();
-    const fallbackGrade = this.state.students[0]?.grade || '八上';
+    // 拍照前指定了学生，就按他的年级喂考点；没指定才退回全班学段
+    const capStu = this.state.students.find(s => s.id === this.state.captureStudentId) || null;
+    const stage = capStu ? this._stageOf(capStu) : this._classStage();
+    const grade = capStu ? capStu.grade : null;
+    const fallbackGrade = capStu?.grade || this.state.students[0]?.grade || '八上';
     const results = [];
     let cancelled = false;
     try {
@@ -403,7 +437,7 @@ const App = {
         this._setParsingNote(this.state.parsingNote);
         let r;
         try {
-          r = await AI.recognize(img, { stage, studentNames: names, signal });
+          r = await AI.recognize(img, { stage, studentNames: names, grade, signal });
         } catch (err) {
           if (err.cancelled) { cancelled = true; break; }
           r = { studentName: '', questions: [], _error: err.message };
@@ -413,10 +447,11 @@ const App = {
         await Promise.all(qs.map(async q => {
           q._crop = q.bbox ? await Crop.byBox(img, q.bbox) : null;
         }));
-        // 卷头姓名能匹配上就直接绑定学生，省得老师手选
+        // 手动选的优先，其次看卷头姓名能不能对上，省得老师逐张选
         const matched = r.studentName ? this.matchStudent(r.studentName) : null;
+        const bind = capStu || matched;
         results.push(Object.assign(
-          { image: img, grade: matched?.grade || fallbackGrade, _studentId: matched?.id || '' },
+          { image: img, grade: bind?.grade || fallbackGrade, _studentId: bind?.id || '' },
           r
         ));
       }
@@ -597,9 +632,11 @@ const App = {
     this.state.parsing = true;
     this.render();
     try {
-      const stu = this.state.students.find(s => s.id === r._studentId);
+      const stu = this.state.students.find(s => s.id === r._studentId)
+        || this.state.students.find(s => s.id === this.state.captureStudentId);
       const res = await AI.recognize(r.image, {
         stage: stu ? this._stageOf(stu) : this._classStage(),
+        grade: stu ? stu.grade : null,
         studentNames: this.state.students.map(s => s.name)
       });
       const qs = res.questions || [];
@@ -625,9 +662,11 @@ const App = {
     this.state.parsing = true;
     this.render();
     try {
-      const stu = this.state.students.find(s => s.id === r._studentId);
+      const stu = this.state.students.find(s => s.id === r._studentId)
+        || this.state.students.find(s => s.id === this.state.captureStudentId);
       const res = await AI.recognize(r.image, {
         stage: stu ? this._stageOf(stu) : this._classStage(),
+        grade: stu ? stu.grade : null,
         studentNames: this.state.students.map(s => s.name),
         all: true
       });
@@ -899,13 +938,10 @@ const App = {
   /* ---------- 错题库 ---------- */
   viewBank() {
     const f = this.state.bankFilter;
-    let list = this.state.questions;
-    if (f.studentId) list = list.filter(q => q.studentId === f.studentId);
-    if (f.status) list = list.filter(q => f.status === 'pending' ? q.status !== 'mastered' : q.status === 'mastered');
-    if (f.kpId) list = list.filter(q => q.kpId === f.kpId);
-
     return `
       <div class="card" style="padding:12px">
+        <input class="input" id="bankQuery" style="margin-bottom:8px" placeholder="搜学生、考点、章节、题干"
+          value="${U.esc(f.q || '')}" oninput="App.onBankQuery(this.value)">
         <div class="grid2" style="gap:8px">
           <select class="input" onchange="App.setBankFilter('studentId', this.value)">
             <option value="">全部学生</option>
@@ -918,10 +954,67 @@ const App = {
           </select>
         </div>
       </div>
-      <div class="card">${list.length ? list.map(q => this.wqItem(q, true)).join('') : '<div class="empty" style="padding:30px 0"><p>这个条件下没有错题</p></div>'}</div>`;
+      <div id="bankList">${this.bankList()}</div>`;
   },
 
-  setBankFilter(k, v) { this.state.bankFilter[k] = v; this.render(); },
+  _bankFiltered() {
+    const f = this.state.bankFilter;
+    let list = this.state.questions;
+    if (f.studentId) list = list.filter(q => q.studentId === f.studentId);
+    if (f.status) list = list.filter(q => f.status === 'pending' ? q.status !== 'mastered' : q.status === 'mastered');
+    if (f.kpId) list = list.filter(q => q.kpId === f.kpId);
+    const kw = (f.q || '').trim().toLowerCase();
+    if (kw) {
+      list = list.filter(q =>
+        (q.studentName || '').toLowerCase().includes(kw) ||
+        (q.kpName || '').toLowerCase().includes(kw) ||
+        (q.chapter || '').toLowerCase().includes(kw) ||
+        (q.stem || '').toLowerCase().includes(kw) ||
+        String(q.no || '').toLowerCase().includes(kw)
+      );
+    }
+    return list;
+  },
+
+  /**
+   * 只渲染列表容器，不整体重绘。
+   * 搜索框用 oninput 触发，如果整页重绘，输入框会被重建、光标直接丢失。
+   */
+  bankList() {
+    const list = this._bankFiltered();
+    const limit = this.state.bankLimit || 30;
+    if (!list.length) {
+      const searching = (this.state.bankFilter.q || '').trim();
+      return `<div class="card"><div class="empty" style="padding:30px 0"><p>${searching ? '没搜到匹配的错题' : '这个条件下没有错题'}</p></div></div>`;
+    }
+    const shown = list.slice(0, limit);
+    return `
+      <div class="card">${shown.map(q => this.wqItem(q, true)).join('')}</div>
+      ${list.length > limit
+        ? `<button class="btn block" style="margin-top:10px" onclick="App.bankMore()">加载更多（还有 ${list.length - limit} 道）</button>`
+        : `<p style="text-align:center;font-size:12px;color:var(--sub);margin-top:10px">共 ${list.length} 道</p>`}`;
+  },
+
+  onBankQuery(v) {
+    this.state.bankFilter.q = v;
+    this.state.bankLimit = 30;
+    const box = document.getElementById('bankList');
+    if (box) box.innerHTML = this.bankList();
+    else this.render();
+  },
+
+  bankMore() {
+    this.state.bankLimit = (this.state.bankLimit || 30) + 30;
+    const box = document.getElementById('bankList');
+    if (box) box.innerHTML = this.bankList();
+    else this.render();
+  },
+
+  setBankFilter(k, v) {
+    this.state.bankFilter[k] = v;
+    this.state.bankLimit = 30;
+    this.render();
+  },
 
   setStatsScope(v) { this.state.statsScope = v; this.render(); },
 
@@ -1656,7 +1749,7 @@ const App = {
         <button class="btn block" onclick="App.seedDemo()">灌一批演示学生和错题</button>
       </div>
 
-      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.7 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
+      <p style="text-align:center;font-size:12px;color:var(--sub);padding:16px 0">错题本 v0.8 · 深圳 · 北师大初中 + 人教A高中 · 数据本地存储</p>`;
   },
 
   onProviderChange(p) {
@@ -2115,3 +2208,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (typeof Lock !== 'undefined' && Lock.isEnabled()) App.showLockScreen();
   else App.init();
 });
+
+/**
+ * 离线支持：断网也能打开、也能继续录题复习（数据本来就在本地）。
+ * 只在 https 下注册——本地 http 开发时不注册，改完代码刷新就能看到，不会被缓存挡住。
+ */
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => { /* 注册失败不影响使用 */ });
+  });
+}
