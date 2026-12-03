@@ -96,9 +96,18 @@ const U = {
   uid(prefix = '') {
     return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   },
-  today() {
-    const d = new Date();
+  /** 本地日期字符串 YYYY-MM-DD。不要用 toISOString()，那是 UTC，东八区凌晨会差一天 */
+  dateStr(d = new Date()) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  },
+  today() {
+    return this.dateStr();
+  },
+  /** 今天 +n 天（本地日期），n 可为负 */
+  addDays(n = 0) {
+    const d = new Date();
+    d.setDate(d.getDate() + n);
+    return this.dateStr(d);
   },
   fmtDate(iso) {
     if (!iso) return '';

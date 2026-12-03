@@ -5,13 +5,26 @@
  *   2. 裁歪了 → 老师在原图上手动拖一个框
  */
 const Crop = (() => {
+  /**
+   * 图片解码缓存。一张卷要裁十几道题，原来每道题都 new Image() 重新解码整卷图，
+   * 一张 1400px 的图解一次 10MB 内存，十几道就是十几倍浪费。
+   * 这里按 src 缓存 decode 结果，只留最近 4 张，避免自己把内存撑爆。
+   */
+  const cache = new Map();   // src -> Promise<HTMLImageElement>
+  const MAX = 4;
+
   function loadImg(src) {
-    return new Promise((res, rej) => {
+    const hit = cache.get(src);
+    if (hit) return hit;
+    const p = new Promise((res, rej) => {
       const img = new Image();
       img.onload = () => res(img);
-      img.onerror = () => rej(new Error('图片加载失败'));
+      img.onerror = () => { cache.delete(src); rej(new Error('图片加载失败')); };
       img.src = src;
     });
+    cache.set(src, p);
+    while (cache.size > MAX) cache.delete(cache.keys().next().value);
+    return p;
   }
 
   /** 按归一化 bbox 裁切，padY 为上下留白比例 */
@@ -124,6 +137,41 @@ const Crop = (() => {
     });
   }
 
+  /**
+   * 淡化批改痕迹。
+   * 重做卷直接印原图，学生看到的是自己写错的答案和老师的红叉，
+   * 很容易照着错解改一遍，等于白练。这里把高饱和的红笔/蓝笔像素往白色推，
+   * 保留极淡的轮廓（纸面不出现空洞），但看不清内容。
+   */
+  async function cleanMarks(src, strength = 0.9) {
+    try {
+      const img = await loadImg(src);
+      const cv = document.createElement('canvas');
+      cv.width = img.naturalWidth;
+      cv.height = img.naturalHeight;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, cv.width, cv.height);
+      const a = data.data;
+      for (let i = 0; i < a.length; i += 4) {
+        const r = a[i], g = a[i + 1], b = a[i + 2];
+        const redGap = r - Math.max(g, b);
+        const blueGap = b - Math.max(r, g);
+        const isRed = redGap > 45 && r > 95 && g < 195;
+        const isBlue = blueGap > 45 && b > 105 && r < 175;
+        if (isRed || isBlue) {
+          a[i] = r + (255 - r) * strength;
+          a[i + 1] = g + (255 - g) * strength;
+          a[i + 2] = b + (255 - b) * strength;
+        }
+      }
+      ctx.putImageData(data, 0, 0);
+      return cv.toDataURL('image/jpeg', 0.9);
+    } catch (e) {
+      return src;   // 处理失败就用原图，不能因为清理失败导致打不出来
+    }
+  }
+
   /** 生成一张带题号水印的缩略裁切（无 bbox 时的兜底：整图缩放） */
   async function plain(src, maxW = 560) {
     try {
@@ -140,5 +188,5 @@ const Crop = (() => {
     } catch (e) { return src; }
   }
 
-  return { byBox, manual, plain };
+  return { byBox, manual, plain, cleanMarks };
 })();

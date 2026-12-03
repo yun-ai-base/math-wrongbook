@@ -37,10 +37,15 @@ const AI = (() => {
     }
   };
 
+  // 测试连接时用「输入框里的值」而不写盘，避免测一次就把好 Key 覆盖掉
+  let _ovr = null;
+
   function cfg() {
+    let base;
     try {
-      return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(CFG_KEY) || '{}'));
-    } catch (e) { return Object.assign({}, DEFAULTS); }
+      base = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(CFG_KEY) || '{}'));
+    } catch (e) { base = Object.assign({}, DEFAULTS); }
+    return _ovr ? Object.assign(base, _ovr) : base;
   }
   function save(partial) {
     const next = Object.assign(cfg(), partial);
@@ -52,7 +57,16 @@ const AI = (() => {
   const REASONS = ['概念不清', '计算错误', '审题失误', '步骤遗漏', '无思路'];
 
   /* ---------------- 通用请求 ---------------- */
-  async function chat(messages, { json = false, temperature = 0.3, model } = {}) {
+  /**
+   * @param {object} opt
+   *   json       要求模型输出 json
+   *   temperature
+   *   model
+   *   timeout    毫秒，默认 90 秒。弱网/大图时不要让请求无限挂着
+   *   signal     AbortSignal，用户点「取消」时中断
+   */
+  async function chat(messages, opt = {}) {
+    const { json = false, temperature = 0.3, model, timeout = 90000, signal } = opt;
     const c = cfg();
     const body = {
       model: model || c.textModel || c.model,
@@ -60,27 +74,55 @@ const AI = (() => {
       temperature
     };
     if (json) body.response_format = { type: 'json_object' };
-    const res = await fetch(c.baseUrl.replace(/\/$/, '') + '/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + c.apiKey },
-      body: JSON.stringify(body)
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      let detail = errText.slice(0, 200);
-      try {
-        const j = JSON.parse(errText);
-        detail = j?.error?.message || j?.message || j?.error?.code || j?.error || detail;
-      } catch (e) { /* 不是 JSON 就保留原文 */ }
-      detail = String(detail)
-        .replace(/\s*\(request_id:[^)]*\)/ig, '')
-        .replace(/\s*\(trace id:[^)]*\)/ig, '')
-        .trim();
-      throw new Error(`模型返回 ${res.status}：${detail}`);
+    // DeepSeek V4.1 Flash 默认开思考模式。拆卷、出变式这种结构化任务不需要，
+    // 开着不仅每张多等二十秒，reasoning token 还按输出价（4~8 元/百万）计费。
+    // 其它服务商不认这个字段，只有 deepseek 才加。
+    if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
+
+    const ac = new AbortController();
+    let timedOut = false, cancelled = false;
+    const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeout);
+    const onAbort = () => { cancelled = true; ac.abort(); };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
     }
-    const data = await res.json();
-    const content = data?.choices?.[0]?.message?.content;
-    return Array.isArray(content) ? content.map(x => x.text || '').join('') : (content || '');
+
+    try {
+      let res;
+      try {
+        res = await fetch(c.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + c.apiKey },
+          body: JSON.stringify(body),
+          signal: ac.signal
+        });
+      } catch (e) {
+        if (cancelled) { const err = new Error('已取消'); err.cancelled = true; throw err; }
+        if (timedOut) throw new Error(`请求超时（${Math.round(timeout / 1000)} 秒没响应）。检查网络，或者把图片拍小一点再试`);
+        if (e && e.name === 'AbortError') throw new Error('请求被中断');
+        throw new Error('网络请求失败：' + (e && e.message ? e.message : '未知错误'));
+      }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        let detail = errText.slice(0, 200);
+        try {
+          const j = JSON.parse(errText);
+          detail = j?.error?.message || j?.message || j?.error?.code || j?.error || detail;
+        } catch (e) { /* 不是 JSON 就保留原文 */ }
+        detail = String(detail)
+          .replace(/\s*\(request_id:[^)]*\)/ig, '')
+          .replace(/\s*\(trace id:[^)]*\)/ig, '')
+          .trim();
+        throw new Error(`模型返回 ${res.status}：${detail}`);
+      }
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content;
+      return Array.isArray(content) ? content.map(x => x.text || '').join('') : (content || '');
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   function parseJSON(text) {
@@ -128,7 +170,7 @@ const AI = (() => {
     ].filter(x => x !== '').join('\n');
   }
 
-  async function callVision(imageDataUrl, stage, studentNames, all) {
+  async function callVision(imageDataUrl, stage, studentNames, all, signal) {
     const c = cfg();
     const text = await chat([{
       role: 'user',
@@ -136,7 +178,7 @@ const AI = (() => {
         { type: 'image_url', image_url: { url: imageDataUrl } },
         { type: 'text', text: buildPrompt(stage, studentNames, all) }
       ]
-    }], { temperature: 0.1, model: c.model });
+    }], { temperature: 0.1, model: c.model, signal });
     const parsed = parseJSON(text);
     if (!parsed) throw new Error('模型返回无法解析为 JSON，换张更清晰的图试试');
     return parsed;
@@ -163,12 +205,26 @@ const AI = (() => {
     return { studentName: name, questions: qs, _mock: true };
   }
 
-  async function recognize(imageDataUrl, { stage = null, studentNames = [], all = false } = {}) {
+  async function recognize(imageDataUrl, { stage = null, studentNames = [], all = false, signal } = {}) {
     if (!ready()) {
       await new Promise(r => setTimeout(r, 600));
       return mock(stage, studentNames, all);
     }
-    return callVision(imageDataUrl, stage, studentNames, all);
+    // 一张卷子认一次可能要几十秒，偶发网络抖动不该让老师手动重来
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal && signal.aborted) { const e = new Error('已取消'); e.cancelled = true; throw e; }
+      try {
+        return await callVision(imageDataUrl, stage, studentNames, all, signal);
+      } catch (e) {
+        if (e.cancelled) throw e;
+        lastErr = e;
+        // 4xx 是 Key / 模型名 / 额度问题，重试也是同样结果，别浪费老师一分钟
+        if (/模型返回 4\d\d/.test(e.message || '')) throw e;
+        if (attempt === 0) await new Promise(r => setTimeout(r, 900));
+      }
+    }
+    throw lastErr;
   }
 
   /* ---------------- 变式题 ---------------- */
@@ -209,7 +265,7 @@ const AI = (() => {
 
   /* ---------------- 家长周报 ---------------- */
   async function generateReport(payload) {
-    const { student, period, added, mastered, pending, weakPoints, reasons } = payload;
+    const { student, period, added, mastered, pending, weakPoints, reasons, reviewOk } = payload;
     if (!ready()) {
       await new Promise(r => setTimeout(r, 400));
       return templateReport(payload);
@@ -225,6 +281,7 @@ const AI = (() => {
       curR ? `教材：${curR}，考点按这个版本的叫法和进度理解` : '',
       `周期：${period}`,
       `本期新增错题 ${added} 道，已攻克 ${mastered} 道，待攻克 ${pending} 道`,
+      reviewOk ? `本期复习环节做对 ${reviewOk} 次` : '',
       `薄弱考点：${weakPoints.map(w => `${w.name}（${w.count}题）`).join('、') || '暂无明显集中'}`,
       `主要错因：${reasons.map(r => `${r.name}(${r.count})`).join('、') || '暂未分类'}`,
       '',
@@ -314,7 +371,16 @@ const AI = (() => {
    * 连通测试：先测文本，再测视觉（带一张真图）
    * @returns {text:{ok,ms,reply,error,hint}, vision:{ok,ms,reply,error,hint}, meta}
    */
-  async function testConnection() {
+  async function testConnection(override) {
+    if (override) _ovr = override;
+    try {
+      return await _doTest();
+    } finally {
+      _ovr = null;
+    }
+  }
+
+  async function _doTest() {
     const c = cfg();
     const out = {
       meta: { provider: c.provider, model: c.model, textModel: c.textModel, baseUrl: c.baseUrl },
