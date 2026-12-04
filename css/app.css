@@ -502,6 +502,42 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 .gstep .gbody li { margin-bottom: 5px; }
 .gstep .gbody .btn { margin-top: 2px; }
 
+/* ---------- 完整手册 ---------- */
+.mtoc { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+.mtoc button {
+  text-align: left; padding: 9px 10px; font-size: 12.5px; line-height: 1.35;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text);
+  cursor: pointer; font-family: inherit;
+}
+.mtoc button:active { background: var(--bg); }
+.msec {
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  margin-bottom: 8px; scroll-margin-top: 76px;
+}
+.msec summary {
+  list-style: none; cursor: pointer; padding: 12px 14px;
+  display: flex; align-items: center; gap: 10px;
+  font-size: 14px; font-weight: 600; color: var(--text);
+}
+.msec summary::-webkit-details-marker { display: none; }
+.msec summary .n {
+  width: 22px; height: 22px; flex: none; border-radius: 50%;
+  background: var(--primary-soft); color: var(--primary);
+  font-size: 12px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+.msec summary::after { content: '▾'; margin-left: auto; color: var(--sub); font-size: 11px; }
+.msec[open] summary::after { content: '▴'; }
+.mbody { padding: 0 14px 14px; font-size: 13.5px; line-height: 1.85; color: var(--sub); }
+.mbody h3 { font-size: 13.5px; color: var(--text); margin: 14px 0 5px; }
+.mbody p { margin: 0 0 8px; }
+.mbody b { color: var(--text); }
+.mbody ul { margin: 0 0 10px; padding-left: 18px; }
+.mbody li { margin-bottom: 4px; }
+.mbody table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 6px 0 10px; }
+.mbody th, .mbody td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.mbody th { background: var(--bg); font-weight: 600; color: var(--text); }
+
 /* ---------- 打印答案页 ---------- */
 .print-ans { page-break-before: always; }
 .print-ans .ans-q { font-size: 13px; line-height: 1.7; margin-bottom: 9px; }

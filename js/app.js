@@ -200,6 +200,7 @@ const App = {
       stats: () => this.viewStats(),
       settings: () => this.viewSettings(),
       guide: () => this.viewGuide(),
+      manual: () => this.viewManual(),
       review: () => this.viewReview(),
       report: () => this.viewReport(),
       note: () => this.viewNote(),
@@ -215,19 +216,20 @@ const App = {
       stats: ['学情', '谁卡在哪个考点'],
       settings: ['设置', 'AI 与数据'],
       guide: ['使用说明', '3 分钟上手'],
+      manual: ['使用手册', '完整版 · 分章节'],
       review: ['今日复习', '按遗忘曲线排的'],
       report: ['家长周报', '生成 → 转发微信'],
       note: ['课后反馈', '一条能直接发的微信'],
       schedule: ['上课表', '按真实日期排课']
     };
     const [t, s] = titles[v] || titles.home;
-    const backView = { review: 'home', report: 'stats', note: 'students', students: 'home', settings: 'home', guide: 'settings' }[v];
+    const backView = { review: 'home', report: 'stats', note: 'students', students: 'home', settings: 'home', guide: 'settings', manual: 'guide' }[v];
     // 底部只留每天都要用的 5 个；设置做成右上角齿轮，任何页面都能一步进去
     const acts = v === 'schedule'
       ? '<button class="btn ghost" onclick="App.openScheduleStudentPicker()">排课</button>'
       : v === 'home'
         ? '<button class="btn ghost" onclick="App.go(\'students\')">学生</button>'
-        : ['capture', 'review', 'report', 'students', 'settings', 'guide'].includes(v) ? ''
+        : ['capture', 'review', 'report', 'students', 'settings', 'guide', 'manual'].includes(v) ? ''
           : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>';
     const gearBtn = v === 'settings' ? '' : `<button class="iconbtn" onclick="App.go('settings')" title="设置" aria-label="设置">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -2628,6 +2630,8 @@ const App = {
         </p>
       </div>
 
+      <button class="btn block" style="margin-bottom:12px" onclick="App.go('manual')">看完整手册 · 按章节查</button>
+
       ${step(1, '先建一个学生', `
         <p>首页右上角 → <b>学生</b> → 添加学生。</p>
         <ul>
@@ -2707,6 +2711,25 @@ const App = {
 
       <button class="btn ghost block" style="margin-top:4px" onclick="App.go('settings')">回设置</button>
     `;
+  },
+
+  /** 完整手册：正文在 js/manual.js，这里只负责套壳和返回 */
+  viewManual() {
+    const body = (typeof MANUAL_HTML === 'string' && MANUAL_HTML)
+      ? MANUAL_HTML
+      : '<div class="card"><p style="margin:0;font-size:13px;color:var(--sub)">手册内容没加载出来，刷新页面再试一次。</p></div>';
+    return `
+      ${body}
+      <button class="btn ghost block" style="margin-top:4px" onclick="App.go('guide')">回使用说明</button>
+    `;
+  },
+
+  /** 目录跳到某一节：先展开 details 再滚动。不用 hash，避免和单页路由打架 */
+  jumpTo(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.tagName === 'DETAILS') el.open = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
 
   /* ---------- 设置 ---------- */
