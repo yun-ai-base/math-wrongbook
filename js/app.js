@@ -199,6 +199,7 @@ const App = {
       paper: () => this.viewPaper(),
       stats: () => this.viewStats(),
       settings: () => this.viewSettings(),
+      guide: () => this.viewGuide(),
       review: () => this.viewReview(),
       report: () => this.viewReport(),
       note: () => this.viewNote(),
@@ -213,19 +214,20 @@ const App = {
       paper: ['组卷打印', '选题 → A4 留白'],
       stats: ['学情', '谁卡在哪个考点'],
       settings: ['设置', 'AI 与数据'],
+      guide: ['使用说明', '3 分钟上手'],
       review: ['今日复习', '按遗忘曲线排的'],
       report: ['家长周报', '生成 → 转发微信'],
       note: ['课后反馈', '一条能直接发的微信'],
       schedule: ['上课表', '按真实日期排课']
     };
     const [t, s] = titles[v] || titles.home;
-    const backView = { review: 'home', report: 'stats', note: 'students', students: 'home', settings: 'home' }[v];
+    const backView = { review: 'home', report: 'stats', note: 'students', students: 'home', settings: 'home', guide: 'settings' }[v];
     // 底部只留每天都要用的 5 个；设置做成右上角齿轮，任何页面都能一步进去
     const acts = v === 'schedule'
       ? '<button class="btn ghost" onclick="App.openScheduleStudentPicker()">排课</button>'
       : v === 'home'
         ? '<button class="btn ghost" onclick="App.go(\'students\')">学生</button>'
-        : ['capture', 'review', 'report', 'students', 'settings'].includes(v) ? ''
+        : ['capture', 'review', 'report', 'students', 'settings', 'guide'].includes(v) ? ''
           : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>';
     const gearBtn = v === 'settings' ? '' : `<button class="iconbtn" onclick="App.go('settings')" title="设置" aria-label="设置">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -332,6 +334,7 @@ const App = {
         <div class="big">◔</div>
         <p>先建一个学生，然后就能拍卷录题了</p>
         <button class="btn primary lg" onclick="App.openStudentForm()">添加第一个学生</button>
+        <button class="btn ghost" style="margin-top:10px" onclick="App.go('guide')">第一次用？先看 3 分钟说明</button>
       </div>`;
     }
 
@@ -2604,6 +2607,108 @@ const App = {
     if (how === 'cancel') return;
     U.toast(how === 'share' ? '已打开分享，选微信发给家长' : '图片已保存');
   },
+  /* ---------- 使用说明 ---------- */
+  /**
+   * 应用内的小手册：只讲「今天要做什么」，不搬运完整文档。
+   * 每一步用原生 details 折叠，做到哪步不确定就点哪步，底部能直接跳到对应页面。
+   */
+  viewGuide() {
+    const step = (n, title, body, action = '', open = false) => `
+      <details class="gstep" ${open ? 'open' : ''}>
+        <summary><span class="n">${n}</span>${title}</summary>
+        <div class="gbody">${body}${action}</div>
+      </details>`;
+
+    return `
+      <div class="card" style="background:var(--primary-soft);border-color:#dbe6ff;margin-bottom:12px">
+        <p class="card-t" style="color:var(--primary)">最小可用流程</p>
+        <p style="font-size:14px;line-height:1.85;margin:0">
+          <b>建学生 → 接 AI → 拍一张卷 → 确认入库 → 明天回来复习</b><br>
+          五步就能跑通。下面每一步点开都有细节，做到哪步不确定就看哪步。
+        </p>
+      </div>
+
+      ${step(1, '先建一个学生', `
+        <p>首页右上角 → <b>学生</b> → 添加学生。</p>
+        <ul>
+          <li><b>年级一定要填对</b>：AI 只在这个年级的考点里挑，填错等于给它指错方向。</li>
+          <li>排课方式选「按具体日期」，把接下来几次课排进去，错题才会自动排到下次课前。</li>
+          <li>课时包可选：填总课时和已上次数，之后课表打卡自动扣。</li>
+        </ul>`, '<button class="btn primary" onclick="App.openStudentForm()">添加学生</button>', true)}
+
+      ${step(2, '接一个 AI（不接也能用）', `
+        <p>右上角齿轮 → <b>AI 识别</b> → 选 DeepSeek → 粘 API Key → 点<b>测试连接</b>。</p>
+        <ul>
+          <li>测试会先让模型回一句话，再让它读一张写着 742 的图，两条都通过才算通。</li>
+          <li>不填 Key 也能手动加题、复习、组卷，只是拍照识别会返回示例数据。</li>
+        </ul>`, '<button class="btn" onclick="App.go(\'settings\')">去设置</button>')}
+
+      ${step(3, '拍一整卷', `
+        <p>底部「录题」→ 顶部选学生 → 点大方块拍照（可多张）→ 开始识别。</p>
+        <ul>
+          <li>一页一张、平铺、正着拍、光线均匀，切题会准很多。</li>
+          <li>卷子上要有红叉或扣分，AI 靠批改痕迹判断哪道错了。</li>
+          <li>识别中途卡住可以取消，<b>已经认完的会保留</b>。</li>
+        </ul>`, '<button class="btn primary" onclick="App.go(\'capture\')">去拍卷</button>')}
+
+      ${step(4, '确认台：逐题核对', `
+        <p>AI 只是给建议，最终由你确认。重点看四件事：</p>
+        <ul>
+          <li><b>学生认错了</b>：顶部下拉换成对的人。</li>
+          <li><b>图切歪了</b>：点小图重新框选。</li>
+          <li><b>考点不对</b>：下拉换一个。错因默认收在「错因」按钮里，点开再选。</li>
+          <li><b>多认或漏认</b>：多的点「不是错题」，漏的点「手动加一道」。</li>
+        </ul>`)}
+
+      ${step(5, '每天：看课表、打卡', `
+        <p>底部「课表」：上面一排 7 天，点哪天看哪天。</p>
+        <ul>
+          <li>每节课右边的 <b>✓</b> = 上完了，扣一次课时；再点一次取消。</li>
+          <li><b>⊘</b> = 请假或停课，这天的错题复习会自动顺延到下次课。</li>
+          <li>剩 2 次课时的学生会出现在「该续费了」。</li>
+        </ul>`, '<button class="btn primary" onclick="App.go(\'schedule\')">去看课表</button>')}
+
+      ${step(6, '复习：按遗忘曲线', `
+        <p>首页红卡「N 道错题今天该复习了」→ 开始。</p>
+        <ul>
+          <li>一次一道，学生拿纸笔重做，你再点「做对了 / 还是错」。</li>
+          <li>做对往后推 1→3→7→15→30 天，走完五档才算掌握；做错退回一档，明天再来。</li>
+          <li>排了课的学生，复习优先排到下一次真实上课日。</li>
+        </ul>`)}
+
+      ${step(7, '组卷打印（建议电脑）', `
+        <p>底部「组卷」→ 选学生 → 勾题或一键选题 → 生成重做卷 → 打印 / 存 PDF。</p>
+        <ul>
+          <li>默认淡化红笔批注，孩子不能照着自己上次的错解抄。</li>
+          <li>手机打印排版容易乱，尽量在电脑上做。</li>
+        </ul>`)}
+
+      ${step(8, '发给家长', `
+        <p>学生详情 →「生成周报」，可以复制文字，或「存成图片」直接调分享面板发微信。</p>
+        <p>课后当晚用「课后发条微信给家长」，是口语化的当天反馈，不用等周末。</p>`)}
+
+      ${step(9, '备份：唯一防丢的手段', `
+        <p>右上角齿轮 → <b>加密导出</b> → 设口令（至少 8 位）。</p>
+        <ul>
+          <li>数据只在你这台浏览器里，<b>清缓存就没了</b>。超过 7 天没备份，首页会提醒。</li>
+          <li>口令丢了数据就解不开，没有找回这回事，选一个自己记得住的。</li>
+          <li>换设备：老设备导出全部 → 新设备导入 → 合并。</li>
+        </ul>`, '<button class="btn" onclick="App.go(\'settings\')">去备份</button>')}
+
+      <div class="card">
+        <p class="card-t">几个常见问题</p>
+        <p style="font-size:13px;line-height:1.8;margin:0;color:var(--sub)">
+          <b>微信里打开看不到学生？</b>微信内置浏览器是独立存储，用系统浏览器打开。<br>
+          <b>手机和电脑数据不通？</b>正常，没有云端。用加密备份或「手机传题」搬。<br>
+          <b>点测试连接报 401？</b>Key 错了或过期，去服务商后台重新复制。<br>
+          <b>打印排版乱？</b>多半是在手机上打印，换电脑。
+        </p>
+      </div>
+
+      <button class="btn ghost block" style="margin-top:4px" onclick="App.go('settings')">回设置</button>
+    `;
+  },
+
   /* ---------- 设置 ---------- */
   viewSettings() {
     const c = AI.cfg();
@@ -2611,6 +2716,8 @@ const App = {
     const lastExport = Number(localStorage.getItem('last_export_at') || 0);
     const pending = this.state.questions.filter(q => (Number(q.updatedAt) || 0) > lastExport).length;
     return `
+      <button class="btn primary block" style="margin-bottom:12px" onclick="App.go('guide')">使用说明 · 3 分钟上手</button>
+
       <div class="card">
         <p class="card-t">AI 识别</p>
         <div class="field"><label>服务商</label>
