@@ -164,6 +164,19 @@ textarea.input { resize: vertical; min-height: 72px; line-height: 1.6; }
 .qcard .no { font-weight: 600; font-size: 14px; }
 .qcard .stem { font-size: 13px; color: var(--sub); line-height: 1.6; margin-bottom: 10px; }
 .qcard .ops { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 错因收进折叠里：默认只占一个圆角按钮，点开才铺 5 个标签 */
+.qops { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.reasonbox { display: inline-block; }
+.reasonbox summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  padding: 9px 12px; font-size: 13px; color: var(--sub);
+  border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+}
+.reasonbox summary::-webkit-details-marker { display: none; }
+.reasonbox summary::after { content: '▾'; font-size: 10px; }
+.reasonbox[open] summary { color: var(--text); }
+.reasonbox[open] summary::after { content: '▴'; }
+.reasonbox .ops { margin-top: 8px; }
 .chip {
   padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px;
   background: var(--card); color: var(--sub);
