@@ -41,7 +41,15 @@ a { color: var(--primary); text-decoration: none; }
 }
 .topbar h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: -.2px; }
 .topbar .sub { font-size: 12px; color: var(--sub); margin-top: 2px; }
-.topbar .acts { display: flex; gap: 8px; }
+.topbar .acts { display: flex; gap: 8px; align-items: center; }
+.iconbtn {
+  width: 34px; height: 34px; padding: 0; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--sub);
+  cursor: pointer;
+}
+.iconbtn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.iconbtn:active { background: var(--bg); }
 
 /* 导航 */
 .tabbar {

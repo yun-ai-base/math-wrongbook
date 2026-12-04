@@ -220,13 +220,17 @@ const App = {
     };
     const [t, s] = titles[v] || titles.home;
     const backView = { review: 'home', report: 'stats', note: 'students', students: 'home', settings: 'home' }[v];
-    // 底部只留每天都要用的 5 个；学生和设置放首页右上角，进去后有返回
-    const topActs = v === 'schedule'
+    // 底部只留每天都要用的 5 个；设置做成右上角齿轮，任何页面都能一步进去
+    const acts = v === 'schedule'
       ? '<button class="btn ghost" onclick="App.openScheduleStudentPicker()">排课</button>'
       : v === 'home'
-        ? '<button class="btn ghost" onclick="App.go(\'students\')">学生</button><button class="btn ghost" onclick="App.go(\'settings\')">设置</button>'
+        ? '<button class="btn ghost" onclick="App.go(\'students\')">学生</button>'
         : ['capture', 'review', 'report', 'students', 'settings'].includes(v) ? ''
           : '<button class="btn ghost" onclick="App.go(\'capture\')">拍卷</button>';
+    const gearBtn = v === 'settings' ? '' : `<button class="iconbtn" onclick="App.go('settings')" title="设置" aria-label="设置">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H10a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V10a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>`;
+    const topActs = acts + gearBtn;
 
     document.getElementById('root').innerHTML = `
       <div class="app">
